@@ -9,7 +9,7 @@ namespace TsqlInspect.Cli;
 
 public static class Handler
 {
-    public const string SchemaVersion = "2";
+    public const string SchemaVersion = "3";
 
     public static string Version { get; } =
         typeof(Handler).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0]
@@ -69,7 +69,12 @@ public static class Handler
         if (ctx.Server is not null) meta["server"] = ctx.Server;
         if (ctx.Database is not null) meta["database"] = ctx.Database;
         meta["elapsedMs"] = ctx.Stopwatch.ElapsedMilliseconds;
-        if (ctx.RowCount is not null) meta["rowCount"] = ctx.RowCount;
+        if (ctx.RowCount is not null)
+        {
+            meta["rowCount"] = ctx.RowCount;
+            meta["returnedCount"] = ctx.RowCount;
+        }
+        if (ctx.TotalCount is not null) meta["totalCount"] = ctx.TotalCount;
         meta["truncated"] = ctx.Truncations.Count > 0;
         if (ctx.Truncations.Count > 0) meta["truncation"] = Json.Strings(ctx.Truncations);
         if (ctx.Warnings.Count > 0) meta["warnings"] = Json.Strings(ctx.Warnings);

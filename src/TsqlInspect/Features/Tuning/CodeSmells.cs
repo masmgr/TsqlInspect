@@ -546,7 +546,7 @@ public static class CodeSmells
         private readonly HashSet<string> _cteNames = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> Tables { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-        public bool IsCte(string tableName) => !tableName.Contains('.') && _cteNames.Contains(tableName);
+        public bool IsCte(string tableName) => ObjectName.SplitParts(tableName) is [var name] && _cteNames.Contains(name);
 
         public override void Visit(CommonTableExpression node)
         {
@@ -558,8 +558,8 @@ public static class CodeSmells
             var obj = node.SchemaObject;
             var baseName = obj?.BaseIdentifier?.Value;
             if (string.IsNullOrWhiteSpace(baseName) || baseName.StartsWith('#')) return;
-            var schema = obj?.SchemaIdentifier?.Value;
-            Tables.Add(string.IsNullOrWhiteSpace(schema) ? baseName : $"{schema}.{baseName}");
+            Tables.Add(string.Join('.', obj!.Identifiers.Select(id =>
+                id.QuoteType == QuoteType.NotQuoted ? id.Value : SqlText.Quote(id.Value))));
         }
     }
 }

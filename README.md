@@ -9,7 +9,7 @@ SQL Server のメタデータ調査・ヘルスチェック・パフォーマン
 - **メタデータ調査**: オブジェクト構造・DDL 取得（行番号/行範囲指定可）・定義/名前/列の横断検索・依存関係グラフ
 - **DMV / システムビュー**: 厳選プリセット 37 種（WhoIsActive 風・ブロッキングツリー・ロック待ち・インデックス/統計・ストレージ/ログ/バックアップ・待機/CPU/メモリ）＋ 任意の `sys.*` ビュー参照
 - **拡張イベント & リングバッファ**: `ring_buffer` / `event_file` 読み取り、デッドロックグラフ解析・原因分類、`system_health` 要約、リングバッファ XML の JSON 化
-- **ヘルスチェック & チューニング診断**: サーバーに何も作成しない読み取り専用実装。53 項目のヘルスチェックと全 163 診断ルールによる統一所見フォーマット（Schema v2 / `coverage` / 構造化 `next[]` アクション）
+- **ヘルスチェック & チューニング診断**: サーバーに何も作成しない読み取り専用実装。53 項目のヘルスチェックと全 163 診断ルールによる統一所見フォーマット（Schema v3 / `coverage` / 構造化 `next[]` アクション）
 - **クエリストア & 実行計画**: 上位クエリ・劣化検出・強制プラン、推定/実績/キャッシュ/ファイル実行計画の解析と前後比較（`plan diff`）
 - **オフライン静的検査 & アドホック実行**: ScriptDom AST によるオフライン T-SQL Lint（`tune lint`）、ワンショットクエリ診断（`tune query`）、型付きパラメーター対応のアドホック SQL 実行（`query`）
 
@@ -18,7 +18,7 @@ SQL Server のメタデータ調査・ヘルスチェック・パフォーマン
 | ドキュメント | 内容 |
 |---|---|
 | [docs/commands.md](docs/commands.md) | 全 40 コマンド・グローバルオプション・認証・型付き `--param`・全 37 DMV プリセットのリファレンス |
-| [docs/output-schema.md](docs/output-schema.md) | JSON 出力契約（Schema v2）、`meta` / `coverage`、統一 `findings[]` / `next[]`、エラー・終了コード仕様 |
+| [docs/output-schema.md](docs/output-schema.md) | JSON 出力契約（Schema v3）、`meta` / `coverage`、統一 `findings[]` / `next[]`、エラー・終了コード仕様 |
 | [docs/diagnostics-and-workflows.md](docs/diagnostics-and-workflows.md) | `health` / `tune` の全体像、全 163 ルールのカテゴリ一覧、実践トラブルシューティング・チューニング手順 |
 | [AGENTS.md](AGENTS.md) | AI エージェント向けクイックリファレンス（英語） |
 
@@ -183,7 +183,7 @@ tsqlinspect tune proc sales.usp_CustomerReport -S "(localdb)\MSSQLLocalDB" -d Ts
 
 ## 出力形式の概要
 
-すべての出力は Schema v2 エンベロープに従います。詳細は [docs/output-schema.md](docs/output-schema.md) を参照してください。
+すべての出力は Schema v3 エンベロープに従います。詳細は [docs/output-schema.md](docs/output-schema.md) を参照してください。
 
 成功時:
 
@@ -195,11 +195,12 @@ tsqlinspect tune proc sales.usp_CustomerReport -S "(localdb)\MSSQLLocalDB" -d Ts
   "meta": {
     "tool": "tsqlinspect",
     "version": "0.1.0",
-    "schemaVersion": "2",
+    "schemaVersion": "3",
     "server": "localhost",
     "database": "TsqlInspectSample",
     "elapsedMs": 12,
     "rowCount": 3,
+    "returnedCount": 3,
     "truncated": false
   }
 }
@@ -210,7 +211,7 @@ tsqlinspect tune proc sales.usp_CustomerReport -S "(localdb)\MSSQLLocalDB" -d Ts
 ```json
 {
   "ok": false,
-  "command": "objects describe",
+  "command": "ddl get",
   "error": {
     "code": "NOT_FOUND",
     "retryable": false,
@@ -218,7 +219,7 @@ tsqlinspect tune proc sales.usp_CustomerReport -S "(localdb)\MSSQLLocalDB" -d Ts
     "hint": "Check the object name and schema.",
     "details": { "candidates": ["sales.Orders (TABLE)"] }
   },
-  "meta": { "tool": "tsqlinspect", "version": "0.1.0", "schemaVersion": "2", "elapsedMs": 8, "truncated": false }
+  "meta": { "tool": "tsqlinspect", "version": "0.1.0", "schemaVersion": "3", "elapsedMs": 8, "truncated": false }
 }
 ```
 

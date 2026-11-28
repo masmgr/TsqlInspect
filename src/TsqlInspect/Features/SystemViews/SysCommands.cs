@@ -75,7 +75,7 @@ public static class SysCommands
         };
         cmd.Doc(new CommandDoc
         {
-            Output = "{preset, category, parameters:{name: value}, rows:[{column: value}]} — presets with several result sets return resultSets:{<name>: rows[]} instead of rows. sql when --show-sql.",
+            Output = "{preset, category, parameters:{name: value}, resultSets:[{name, rows:[{column: value}], returnedCount, totalCount}]}. sql when --show-sql.",
             Variant = new("preset name contains delta", p => p.GetValue(name)?.Contains("delta", StringComparison.OrdinalIgnoreCase) == true, true, NextExecution.TimedSample),
             Examples =
             [
@@ -109,19 +109,19 @@ public static class SysCommands
                 ["category"] = preset.Category,
                 ["parameters"] = new JsonObject(values.Select(kv => KeyValuePair.Create(kv.Key.TrimStart('@'), Json.From(kv.Value)))),
             };
-            if (preset.ResultNames is { } names && sets.Count > 1)
+            result["resultSets"] = Json.Array(sets.Select((rs, i) =>
             {
-                var obj = new JsonObject();
-                for (var i = 0; i < sets.Count; i++) obj[i < names.Length ? names[i] : $"resultSet{i}"] = ctx.RowsToJson(sets[i], names.ElementAtOrDefault(i), camelCase: true);
-                result["resultSets"] = obj;
-                ctx.RowCount = sets.Sum(x => x.TotalRows);
-            }
-            else
-            {
-                var rs = sets.FirstOrDefault() ?? new ResultSet();
-                result["rows"] = ctx.RowsToJson(rs, camelCase: true);
-                ctx.RowCount = rs.TotalRows;
-            }
+                var setName = preset.ResultNames?.ElementAtOrDefault(i) ?? $"resultSet{i}";
+                return (JsonNode?)new JsonObject
+                {
+                    ["name"] = setName,
+                    ["rows"] = ctx.RowsToJson(rs, setName, camelCase: true),
+                    ["returnedCount"] = rs.Rows.Count,
+                    ["totalCount"] = rs.TotalRows,
+                };
+            }));
+            ctx.RowCount = sets.Sum(rs => (long)rs.Rows.Count);
+            ctx.TotalCount = sets.Sum(rs => rs.TotalRows);
             if (preset.Notes is not null) result["notes"] = preset.Notes;
             if (ctx.Get(showSql)) result["sql"] = preset.Sql;
             return result;
@@ -192,7 +192,8 @@ public static class SysCommands
                   AND (@like IS NULL OR o.name LIKE @like)
                 ORDER BY name
                 """, new Dictionary<string, object?> { ["@like"] = SqlText.ToLikePattern(ctx.Get(like)) }, ct, ctx.RowLimit);
-            ctx.RowCount = rs.TotalRows;
+            ctx.RowCount = rs.Rows.Count;
+            ctx.TotalCount = rs.TotalRows;
             return new JsonObject { ["views"] = ctx.RowsToJson(rs, "views") };
         });
         return cmd;
@@ -275,6 +276,7 @@ public static class SysCommands
             if (rs.Truncated) ctx.MarkTruncated($"rows: returned {rs.Rows.Count}, more are available (use --max-rows or --where)");
             result["rows"] = Json.Array(rs.Rows.Select(r => (JsonNode?)ctx.RowToJson(r, camelCase: true)));
             ctx.RowCount = rs.Rows.Count;
+            if (!rs.Truncated) ctx.TotalCount = rs.TotalRows;
             return result;
         });
         return cmd;

@@ -214,7 +214,7 @@ public sealed class SqlSession : IAsyncDisposable
             if (isDecimal)
             {
                 var sd = reader.GetSqlDecimal(i);
-                try { return sd.Value; } catch (OverflowException) { return sd.ToString(); }
+                try { return sd.Value; } catch (OverflowException) { return sd; }
             }
             return reader.GetValue(i);
         }

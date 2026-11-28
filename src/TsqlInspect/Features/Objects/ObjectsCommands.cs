@@ -77,7 +77,8 @@ public static class ObjectsCommands
                 return r;
             }).ToList();
             var rows = ctx.Limit(all, "objects");
-            ctx.RowCount = all.Count;
+            ctx.RowCount = rows.Count;
+            ctx.TotalCount = all.Count;
             return new JsonObject
             {
                 ["objects"] = Json.Array(rows.Select(r =>
@@ -116,7 +117,7 @@ public static class ObjectsCommands
         };
         cmd.Doc(new CommandDoc
         {
-            Output = "Single name: {object:{schema,name,fullName,type,typeCode,typeDesc,objectId,description,createDate,modifyDate}, columns:[...], indexes:[...], foreignKeys:[...], referencedBy:[...], checkConstraints:[], triggers:[], parameters:[] (modules), firstResultSet:[] (procedures), rowCount, reservedKB, usedKB}. Multiple names: {objects:[{input, ok:true, object, ...} | {input, ok:false, error:{...}}]}",
+            Output = "{objects:[{input, ok:true, object:{schema,name,fullName,type,typeCode,typeDesc,objectId,description}, columns?, indexes?, foreignKeys?, referencedBy?, checkConstraints?, triggers?, parameters?, firstResultSet?, rowCount?, reservedKB?, usedKB?} | {input, ok:false, error:{...}}]}",
             Execution = NextExecution.Metadata,
             Examples =
             [
@@ -126,21 +127,13 @@ public static class ObjectsCommands
             ],
             Notes =
             [
-                "With a single name, returns the object description directly (and lookup failure is returned as the command error).",
-                "With several names, returns {objects:[...]} where each item has its own ok/error.",
+                "Returns {objects:[...]} where each item has its own ok/error.",
             ],
         });
         cmd.Handle(async (ctx, ct) =>
         {
             await using var s = await ctx.OpenAsync(ct);
             var inputs = ctx.Get(names);
-            if (inputs.Length == 1)
-            {
-                var obj = await ObjectResolver.ResolveAsync(s, inputs[0], ct);
-                ctx.RowCount = 1;
-                return await DescribeAsync(s, obj, ctx, ct);
-            }
-
             var items = new JsonArray();
             foreach (var input in inputs)
             {

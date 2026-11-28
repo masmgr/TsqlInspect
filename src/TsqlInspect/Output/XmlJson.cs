@@ -8,7 +8,7 @@ namespace TsqlInspect.Output;
 public static class XmlJson
 {
     /// <summary>
-    /// Converts an element: attributes and child elements become members, repeated child names become arrays,
+    /// Converts an element: attributes and child elements become members, child elements are grouped into arrays by name,
     /// an element with only text becomes a scalar (numbers and true/false are typed).
     /// When an element has both attributes/children and text, the text is stored under <c>#text</c>.
     /// </summary>
@@ -51,16 +51,7 @@ public static class XmlJson
             {
                 var items = grouped[key];
                 var targetKey = UniqueKey(obj, key);
-                if (items.Count == 1)
-                {
-                    obj[targetKey] = Convert(items[0], truncate);
-                }
-                else
-                {
-                    var arr = new JsonArray();
-                    foreach (var item in items) arr.Add(Convert(item, truncate));
-                    obj[targetKey] = arr;
-                }
+                obj[targetKey] = Json.Array(items.Select(item => Convert(item, truncate)));
             }
         }
         return obj;

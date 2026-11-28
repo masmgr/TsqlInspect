@@ -55,7 +55,7 @@ public static class QueryCommands
         cmd.Doc(new CommandDoc
         {
             Execution = NextExecution.ExecuteUserSql,
-            Output = "{batches:[{index, recordsAffected, resultSets:[{columns:[{name, type}], rows:[{<column>: value}], rowCount, truncated}]}], messages[]}",
+            Output = "{batches:[{index, recordsAffected, resultSets:[{columns:[{name, type}], rows:[{<column>: value}], rowCount, returnedCount, totalCount, truncated}]}], messages[]}",
             Examples =
             [
                 "tsqlinspect query --sql \"SELECT TOP (10) * FROM dbo.Orders ORDER BY OrderDate DESC\"",
@@ -66,7 +66,7 @@ public static class QueryCommands
             Notes =
             [
                 "SQL is executed directly without an automatic rollback transaction (to avoid holding locks or altering transaction behavior). Use a read-only login on production.",
-                "Rows beyond --max-rows are counted (rowCount) but not returned.",
+                "Rows beyond --max-rows are counted (totalCount) but not returned.",
             ],
         });
         cmd.Handle(async (ctx, ct) =>
@@ -77,6 +77,7 @@ public static class QueryCommands
             var result = await BatchExecutor.ExecuteAsync(s, SqlText.SplitBatches(sql), parameters, ctx.RowLimit, ct);
 
             long total = 0;
+            long returned = 0;
             var batches = new JsonArray();
             foreach (var b in result.Batches)
             {
@@ -84,6 +85,7 @@ public static class QueryCommands
                 foreach (var (rs, i) in b.ResultSets.Select((rs, i) => (rs, i)))
                 {
                     total += rs.TotalRows;
+                    returned += rs.Rows.Count;
                     sets.Add(ResultSetJson(ctx, rs, $"batch {b.Index} resultSet {i}"));
                 }
                 batches.Add(new JsonObject
@@ -93,7 +95,8 @@ public static class QueryCommands
                     ["resultSets"] = sets,
                 });
             }
-            ctx.RowCount = total;
+            ctx.RowCount = returned;
+            ctx.TotalCount = total;
             return new JsonObject
             {
                 ["batches"] = batches,
@@ -107,7 +110,9 @@ public static class QueryCommands
     {
         ["columns"] = Json.Array(rs.Columns.Select(c => (JsonNode?)new JsonObject { ["name"] = c.Name, ["type"] = c.SqlType })),
         ["rows"] = ctx.RowsToJson(rs, label),
-        ["rowCount"] = rs.TotalRows,
+        ["rowCount"] = rs.Rows.Count,
+        ["returnedCount"] = rs.Rows.Count,
+        ["totalCount"] = rs.TotalRows,
         ["truncated"] = rs.Truncated,
     };
 }

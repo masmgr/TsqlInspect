@@ -80,7 +80,8 @@ public static class DepsCommands
 
             var nodeList = graph.Nodes.OrderBy(n => n.Direction == "root" ? 0 : n.Direction == "referenced" ? 1 : 2).ThenBy(n => n.Level).ThenBy(n => n.Key).ToList();
             var edgeList = graph.Edges.OrderBy(e => e.From).ThenBy(e => e.To).ToList();
-            ctx.RowCount = nodeList.Count;
+            ctx.TotalCount = nodeList.Count;
+            ctx.RowCount = Math.Min(nodeList.Count, ctx.RowLimit ?? nodeList.Count);
             return new JsonObject
             {
                 ["root"] = graph.Root.ToJson(),

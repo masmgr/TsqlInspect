@@ -11,8 +11,9 @@
 ## Reading results
 
 - Check `ok` first. On failure read `error.code`, `error.retryable`, `error.message`, `error.hint` (how to fix) and `error.details` (e.g. `candidates` for misspelled names).
-- `meta.schemaVersion` (currently `"2"`), `meta.rulesVersion` (when rules apply), and `meta.completeness` (`"complete"` | `"partial"` when `coverage` is returned) describe output contract and observation completeness.
+- `meta.schemaVersion` (currently `"3"`), `meta.rulesVersion` (when rules apply), and `meta.completeness` (`"complete"` | `"partial"` when `coverage` is returned) describe output contract and observation completeness.
 - `coverage.<source>` distinguishes `collected` (even with `rowCount: 0` + `absenceMeaning`) from `disabled`, `unsupported`, `permissionDenied`, `unavailable`, or `notRequested`.
+- In schema v3, `objects describe` always returns `data.objects[]` (check each item’s `ok`), and `sys run` always returns `data.resultSets[]` (each has `name` and `rows[]`). `meta.returnedCount` counts output items; `meta.totalCount`, when present, counts items before output limits.
 - `meta.truncated` = true means lists or strings were cut; `meta.truncation` says what and how to get more (`--max-rows`, `--max-chars`).
 - `meta.warnings` lists non-fatal problems (e.g. permission-limited data).
 

@@ -11,6 +11,37 @@ namespace TsqlInspect.Tests;
 public class OutputContractTests
 {
     [Theory]
+    [InlineData(300, "permissionDenied")]
+    [InlineData(-2, "timeout")]
+    [InlineData(208, "error")]
+    public void TableDiagnosticFailureHasMachineReadableCoverage(int number, string expected)
+    {
+        var ctx = new CommandContext(CommandTree.Build().Parse("tune query --sql test"), "tune query");
+        TuneQueryCommand.RecordTableError(ctx, number, "diagnostic failed");
+        var data = new JsonObject { ["coverage"] = ctx.Coverage.ToJson() };
+        var envelope = Handler.Success(ctx, data);
+        Assert.Equal("partial", envelope["meta"]!["completeness"]!.GetValue<string>());
+        Assert.Equal(expected, data["coverage"]!["tables"]!["status"]!.GetValue<string>());
+        Assert.Null(data["coverage"]!["tables"]!["absenceMeaning"]);
+    }
+
+    [Fact]
+    public void CacheFindingsLinkToStatementsThroughRank()
+    {
+        var ctx = new CommandContext(CommandTree.Build().Parse("tune cache"), "tune cache");
+        var data = new JsonObject();
+        TuneCacheCommand.AddStatementResults(ctx, data, [
+            (new JsonObject { ["rank"] = 1 }, []),
+            (new JsonObject { ["rank"] = 2 }, [new Finding("cache-long-running")]),
+        ]);
+        var finding = Assert.Single(data["findings"]!.AsArray())!;
+        Assert.Equal(2, finding["target"]!["rank"]!.GetValue<int>());
+        Assert.Empty(data["statements"]![0]!["findingIds"]!.AsArray());
+        Assert.Equal(finding["id"]!.GetValue<string>(), Assert.Single(data["statements"]![1]!["findingIds"]!.AsArray())!.GetValue<string>());
+        Assert.Equal(1, data["summary"]!["total"]!.GetValue<int>());
+    }
+
+    [Theory]
     [InlineData("--unknown-option")]
     [InlineData("tune")]
     [InlineData("connect test")]

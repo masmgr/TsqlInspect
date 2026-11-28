@@ -68,7 +68,7 @@ public static class PlanCommands
         cmd.Doc(new CommandDoc
         {
             Execution = NextExecution.ExecuteUserSql,
-            Output = PlanOutput.Shape.TrimEnd('}') + ", results:[{columns, rows, rowCount, truncated}], messages[]}",
+            Output = PlanOutput.Shape.TrimEnd('}') + ", results:[{columns, rows, rowCount, returnedCount, totalCount, truncated}], messages[]}",
             Examples =
             [
                 "tsqlinspect plan actual --sql \"SELECT COUNT(*) FROM dbo.Orders WHERE Status = 'Open'\"",
@@ -136,6 +136,7 @@ public static class PlanCommands
             if (ctx.RowLimit is { } limit) p["@top"] = (long)limit + 1;
             var rs = await s.QueryAsync(CachedSql(ctx.RowLimit), p, ct, ctx.RowLimit);
             ctx.RowCount = rs.Rows.Count;
+            if (!rs.Truncated) ctx.TotalCount = rs.TotalRows;
             if (rs.Truncated) ctx.MarkTruncated($"entries limited to --max-rows={ctx.MaxRows}");
             return new JsonObject { ["entries"] = Json.Array(rs.Rows.Select(r => (JsonNode?)ctx.RowToJson(r))) };
         });

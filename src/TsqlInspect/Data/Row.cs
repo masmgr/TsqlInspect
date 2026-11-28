@@ -8,7 +8,9 @@ public sealed class Row : Dictionary<string, object?>
     public Row() : base(StringComparer.OrdinalIgnoreCase) { }
     public Row(int capacity) : base(capacity, StringComparer.OrdinalIgnoreCase) { }
 
-    public object? Get(string column) => TryGetValue(column, out var v) ? v : null;
+    public object? Get(string column) => TryGetValue(column, out var v)
+        ? (v is System.Data.SqlTypes.SqlDecimal number ? number.ToString() : v)
+        : null;
 
     public string? Str(string column) => Get(column) switch
     {

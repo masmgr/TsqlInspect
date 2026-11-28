@@ -1,5 +1,7 @@
 using System.Text.Json.Nodes;
 using System.Xml;
+using System.Xml.Linq;
+using TsqlInspect.Cli;
 using TsqlInspect.Features.Plans;
 
 namespace TsqlInspect.Tests;
@@ -7,6 +9,43 @@ namespace TsqlInspect.Tests;
 public class ShowPlanAnalyzerTests
 {
     private static string Sample(string name) => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Samples", name));
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void RepeatedWarningsAlwaysContainObjectsWithColumnArrays(int count)
+    {
+        var plan = XDocument.Parse(Sample("missing-index.sqlplan"));
+        var ns = plan.Root!.Name.Namespace;
+        var warnings = new XElement(ns + "Warnings");
+        plan.Descendants(ns + "QueryPlan").First().AddFirst(warnings);
+        for (var i = 0; i < count; i++)
+            warnings.Add(new XElement(ns + "ColumnsWithNoStatistics", new XElement(ns + "ColumnReference", new XAttribute("Column", "c"))));
+        var result = ShowPlanAnalyzer.Analyze(plan.ToString());
+        var items = result["statements"]![0]!["warnings"]!["columnsWithNoStatistics"];
+        if (count == 0) Assert.Null(items);
+        else
+        {
+            Assert.Equal(count, items!.AsArray().Count);
+            Assert.All(items.AsArray(), item => Assert.Single(item!["columns"]!.AsArray()));
+        }
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(4000)]
+    public void PlanStatementTextHonorsOutputContract(int limit)
+    {
+        var text = new string('x', 4500);
+        var plan = XDocument.Parse(Sample("missing-index.sqlplan"));
+        plan.Descendants().First(e => e.Name.LocalName == "StmtSimple").SetAttributeValue("StatementText", text);
+        var parse = CommandTree.Build().Parse(["plan", "analyze", "--xml", plan.ToString(), "--max-chars", limit.ToString()]);
+        var ctx = new CommandContext(parse, "plan analyze");
+        var result = ShowPlanAnalyzer.Analyze(plan.ToString(), PlanOutput.AnalyzeOptionsFor(ctx, false));
+        Assert.Equal(limit == 0 ? text : text[..limit] + "…", result["statements"]![0]!["text"]!.GetValue<string>());
+        Assert.Equal(limit > 0, ctx.Truncations.Any(reason => reason.Contains("statements[].text")));
+    }
 
     private static IEnumerable<string> Kinds(JsonObject analysis) =>
         analysis["issues"]!.AsArray().Select(i => i!["kind"]!.GetValue<string>());

@@ -37,6 +37,8 @@ public static class Json
         {
             case null or DBNull:
                 return null;
+            case System.Data.SqlTypes.SqlDecimal number:
+                return JsonNode.Parse(number.ToString());
             case JsonNode n:
                 return n;
             case string s:

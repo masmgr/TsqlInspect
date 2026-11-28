@@ -1,4 +1,4 @@
-﻿# 出力スキーマ・JSON 契約仕様（Schema v2）
+﻿# 出力スキーマ・JSON 契約仕様（Schema v3）
 
 `tsqlinspect` はすべてのコマンドで **標準出力に JSON オブジェクトを 1 つだけ** 出力します（既定はコンパクト 1 行、`--pretty` でインデント整形）。
 ※例外として `--help` / `-h` / `--version` はプレーンテキストを出力します。JSON 形式のヘルプには `tsqlinspect help` を使用してください。
@@ -15,13 +15,14 @@
   "meta": {
     "tool": "tsqlinspect",
     "version": "0.1.0",
-    "schemaVersion": "2",
+    "schemaVersion": "3",
     "rulesVersion": "2026.11.1",
     "completeness": "complete",
     "server": "localhost",
     "database": "TsqlInspectSample",
     "elapsedMs": 42,
     "rowCount": 2,
+    "returnedCount": 2,
     "truncated": false
   }
 }
@@ -35,22 +36,35 @@
 |---|---|---|---|
 | `tool` | string | 常時 | `"tsqlinspect"` |
 | `version` | string | 常時 | CLI バージョン（例: `"0.1.0"`） |
-| `schemaVersion` | string | 常時 | 出力契約バージョン（現在は `"2"`） |
+| `schemaVersion` | string | 常時 | 出力契約バージョン（現在は `"3"`） |
 | `rulesVersion` | string | 診断コマンド | 適用されたルールカタログのバージョン（例: `"2026.11.1"`） |
 | `completeness` | string | `coverage` を返すコマンド | `"complete"`（全ソースが `collected` または `notRequested`）または `"partial"`（一部ソースが未取得・権限不足・無効等） |
 | `server` | string | DB 接続時 | 接続先サーバー名 |
 | `database` | string | DB 接続時 | 接続先データベース名 |
 | `elapsedMs` | integer | 常時 | コマンド処理時間（ミリ秒） |
 | `rowCount` | integer | 該当コマンド | 返却した主要リスト/結果の件数 |
+| `returnedCount` | integer | `rowCount` と同時 | 主要リストで返した要素数。`rowCount` は同じ値の別名 |
+| `totalCount` | integer | 集計値を取得した場合 | 出力上限を適用する前の件数。先頭 N+1 件だけを取得し、総件数が未知の場合は省略 |
 | `truncated` | boolean | 常時 | `--max-rows` または `--max-chars` で切り詰めが発生したか |
 | `truncation` | string[] | `truncated: true` 時 | 何が切り詰められたかと解除方法の説明 |
 | `warnings` | string[] | 警告発生時 | 処理を継続できた非致命的な問題（権限不足による一部データ欠落など） |
 
 ---
 
+## v2 から v3 への移行
+
+- `objects describe` は単一入力でも `data.objects[]` を返します。名前解決の成功・失敗は各要素の `ok` と `error` で判定します。接続などのコマンド全体の失敗は最上位の `ok` で判定します。
+- `sys run` は結果セットごとに `data.resultSets[]` に `{name, rows, returnedCount, totalCount}` を返します。名前のないセットは `resultSet0` から始まります。0 行のセットの `rows` は `[]` です。
+- 実行プランの `warnings` の各子要素は警告名ごとの配列です。1 回の警告は 1 オブジェクトで、列参照はその `columns[]` に入ります。発生しなかった警告名は省略します。XML 属性に由来する警告フラグはスカラーです。
+- `ringbuffer read` の解析済み `record` は、XML 子要素を名前ごとの配列に格納します。1 個でも配列です。存在しない子要素のキーは省略し、属性と本文（`#text`）はスカラーのままです。`--raw` は XML テキストを返します。
+- `xe deadlocks` で関係するインデックス名は、0・1・複数件とも `findings[].facts.indexes[]` にあります。
+- `tune cache` の所見は `data.findings[]` で取得します。`target.rank` を同じ出力内の `statements[].rank` と対応させます。各文の `findingIds[]` には該当するルール ID が入ります。
+- `query` の各結果セットでは、`rowCount` と `returnedCount` が返却行数、`totalCount` が読み取った全行数です。SQL の `decimal` / `numeric` の非 NULL 値は、38 桁まで JSON 数値として出力します。全桁を保持するクライアントは任意精度の数値または数値トークンの原文を読み取ってください。
+- `tune query` は `coverage.tables` で表の取得結果を返します。参照表がない場合は `collected`（0 件）、`--no-tables` は `notRequested`、取得失敗や一部省略時は `meta.completeness: "partial"` です。
+
 ## 観測カバレッジ（`coverage`）
 
-複数のデータソースを参照するコマンド（`health check`、`tune *`、`xe *` など）では、`data.coverage.<source>` によって「**データが存在しなかった（0 件）**」ことと「**権限不足・機能無効・バージョン非対応で観測できなかった**」ことを明確に区別します。
+`tune proc` と `tune query` では、`data.coverage.<source>` によって「**データが存在しなかった（0 件）**」ことと「**権限不足・機能無効・バージョン非対応で観測できなかった**」ことを明確に区別します。
 
 ```json
 "coverage": {
@@ -220,10 +234,11 @@ sp_Blitz の慣例に従い、数値が小さいほど重要度が高く、`find
   "meta": {
     "tool": "tsqlinspect",
     "version": "0.1.0",
-    "schemaVersion": "2",
+    "schemaVersion": "3",
     "rulesVersion": "2026.11.1",
     "elapsedMs": 122,
     "rowCount": 2,
+    "returnedCount": 2,
     "truncated": false
   }
 }
@@ -238,7 +253,7 @@ sp_Blitz の慣例に従い、数値が小さいほど重要度が高く、`find
 ```json
 {
   "ok": false,
-  "command": "objects describe",
+  "command": "ddl get",
   "error": {
     "code": "NOT_FOUND",
     "retryable": false,
@@ -251,7 +266,7 @@ sp_Blitz の慣例に従い、数値が小さいほど重要度が高く、`find
   "meta": {
     "tool": "tsqlinspect",
     "version": "0.1.0",
-    "schemaVersion": "2",
+    "schemaVersion": "3",
     "elapsedMs": 18,
     "truncated": false
   }

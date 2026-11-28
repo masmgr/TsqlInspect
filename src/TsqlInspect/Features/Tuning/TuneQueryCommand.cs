@@ -55,7 +55,7 @@ internal static class TuneQueryCommand
         {
             Execution = NextExecution.Compile,
             Variant = new("--mode actual", p => p.GetValue(mode) == "actual", true, NextExecution.ExecuteUserSql),
-            Output = "{mode:estimated|actual, plan:" + PlanOutput.Shape + ", tables:[{table, rows, heap, nonclusteredIndexes, missingIndexes, bestMissingImprovement, staleStatistics, next}], summary:{total, bySeverity, byId}, findings:[" + FindingOutput.FindingShape + "], " + FindingOutput.RulesShape + ", messages?[]}",
+            Output = "{mode:estimated|actual, coverage:{tables:{status, rowCount?, absenceMeaning?, reason?}}, plan:" + PlanOutput.Shape + ", tables?:[{table, rows, heap, nonclusteredIndexes, missingIndexes, bestMissingImprovement, staleStatistics, next}], summary:{total, bySeverity, byId}, findings:[" + FindingOutput.FindingShape + "], " + FindingOutput.RulesShape + ", messages?[]}",
             Examples =
             [
                 "tsqlinspect tune query --sql \"SELECT * FROM dbo.Orders WHERE CustomerId = @id\" --param id:int=42",
@@ -115,8 +115,21 @@ internal static class TuneQueryCommand
                 ["plan"] = planCombined,
             };
 
-            if (!ctx.Get(noTables))
-                result["tables"] = await BuildTablesAsync(s, ctx, sql, analyses, findings, ct);
+            if (ctx.Get(noTables))
+                ctx.Coverage.NotRequested("tables", "--no-tables");
+            else
+            {
+                try
+                {
+                    result["tables"] = await BuildTablesAsync(s, ctx, sql, analyses, findings, ct);
+                }
+                catch (SqlException ex)
+                {
+                    RecordTableError(ctx, ex.Number, ex.Message);
+                    result["tables"] = new JsonArray();
+                }
+            }
+            result["coverage"] = ctx.Coverage.ToJson();
 
             if (actual && s.Messages.Count > 0)
             {
@@ -150,20 +163,20 @@ internal static class TuneQueryCommand
                 {
                     foreach (var mi in mis.OfType<JsonObject>())
                     {
-                        if (mi["table"]?.GetValue<string>() is { Length: > 0 } t) names.Add(CleanTableName(t));
+                        if (mi["table"]?.GetValue<string>() is { Length: > 0 } t) names.Add(QualifiedPlanTable(mi, t));
                     }
                 }
                 if (stmt["statsUsage"] is JsonArray su)
                 {
                     foreach (var stat in su.OfType<JsonObject>())
                     {
-                        if (stat["table"]?.GetValue<string>() is { Length: > 0 } t) names.Add(CleanTableName(t));
+                        if (stat["table"]?.GetValue<string>() is { Length: > 0 } t) names.Add(QualifiedPlanTable(stat, t));
                     }
                 }
             }
         }
 
-        if (names.Count == 0) return [];
+        var partial = names.Count > 25;
 
         var objectIds = new HashSet<int>();
         foreach (var name in names.Take(25))
@@ -175,66 +188,82 @@ internal static class TuneQueryCommand
             }
             catch (CliException)
             {
-                // Ignore unresolved references (e.g. cross-database, aliases, views, functions).
+                partial = true;
             }
         }
-        if (objectIds.Count == 0) return [];
-
-        try
+        if (objectIds.Count == 0)
         {
-            var p = new Dictionary<string, object?>();
-            var placeholders = new List<string>(objectIds.Count);
-            var idx = 0;
-            foreach (var id in objectIds)
-            {
-                var key = $"@id{idx++}";
-                p[key] = id;
-                placeholders.Add(key);
-            }
-            var rows = await s.RowsAsync(TablesByNameSql.Replace("{IDS}", string.Join(", ", placeholders)), p, ct);
-            var arr = new JsonArray();
-            foreach (var r in rows)
-            {
-                var table = r.Str("table_name")!;
-                var rowCount = r.LongN("row_count") ?? 0;
-                var isHeap = r.Bool("is_heap");
-                var missing = r.Int("missing_indexes");
-                var stale = r.Int("stale_statistics");
-                var best = r.DblN("best_missing_improvement");
-
-                var tableNext = NextActions.TuneTable(table, s.Database);
-                var item = new JsonObject
-                {
-                    ["table"] = table,
-                    ["rows"] = rowCount,
-                    ["heap"] = isHeap,
-                    ["nonclusteredIndexes"] = r.Int("nonclustered_indexes"),
-                    ["missingIndexes"] = missing,
-                    ["staleStatistics"] = stale,
-                    ["next"] = new JsonArray(tableNext.ToJson()),
-                };
-                if (best is not null) item["bestMissingImprovement"] = Math.Round(best.Value, 0);
-                arr.Add(item);
-
-                if (isHeap && rowCount >= 1000)
-                    findings.Add(new Finding("heaps").At("database", s.Database).At("object", table).Metric("rows", rowCount).SkipRuleNext().Then(tableNext));
-                if (stale > 0)
-                    findings.Add(new Finding("stale-statistics").At("database", s.Database).At("object", table).Metric("staleStatistics", stale).SkipRuleNext().Then(tableNext));
-            }
-            return arr;
-        }
-        catch (SqlException ex)
-        {
-            ctx.Warn($"Referenced table summary unavailable: {ex.Message}");
+            RecordTableCoverage(ctx, 0, partial);
             return [];
         }
+
+        var p = new Dictionary<string, object?>();
+        var placeholders = new List<string>(objectIds.Count);
+        var idx = 0;
+        foreach (var id in objectIds)
+        {
+            var key = $"@id{idx++}";
+            p[key] = id;
+            placeholders.Add(key);
+        }
+        var rows = await s.RowsAsync(TablesByNameSql.Replace("{IDS}", string.Join(", ", placeholders)), p, ct);
+        var arr = new JsonArray();
+        foreach (var r in rows)
+        {
+            var table = r.Str("table_name")!;
+            var rowCount = r.LongN("row_count") ?? 0;
+            var isHeap = r.Bool("is_heap");
+            var missing = r.Int("missing_indexes");
+            var stale = r.Int("stale_statistics");
+            var best = r.DblN("best_missing_improvement");
+
+            var tableNext = NextActions.TuneTable(table, s.Database);
+            var item = new JsonObject
+            {
+                ["table"] = table,
+                ["rows"] = rowCount,
+                ["heap"] = isHeap,
+                ["nonclusteredIndexes"] = r.Int("nonclustered_indexes"),
+                ["missingIndexes"] = missing,
+                ["staleStatistics"] = stale,
+                ["next"] = new JsonArray(tableNext.ToJson()),
+            };
+            if (best is not null) item["bestMissingImprovement"] = Math.Round(best.Value, 0);
+            arr.Add(item);
+
+            if (isHeap && rowCount >= 1000)
+                findings.Add(new Finding("heaps").At("database", s.Database).At("object", table).Metric("rows", rowCount).SkipRuleNext().Then(tableNext));
+            if (stale > 0)
+                findings.Add(new Finding("stale-statistics").At("database", s.Database).At("object", table).Metric("staleStatistics", stale).SkipRuleNext().Then(tableNext));
+        }
+        RecordTableCoverage(ctx, arr.Count, partial || arr.Count < objectIds.Count);
+        return arr;
     }
 
-    private static string CleanTableName(string name)
+    private static void RecordTableCoverage(CommandContext ctx, int count, bool partial)
     {
-        var parts = name.Split('.', StringSplitOptions.RemoveEmptyEntries)
-            .Select(p => p.Trim().Trim('[', ']'))
-            .ToArray();
-        return parts.Length >= 2 ? $"{parts[^2]}.{parts[^1]}" : parts.Length == 1 ? parts[0] : name;
+        if (partial)
+            ctx.Coverage.Set("tables", new CoverageEntry
+            {
+                Status = CoverageStatus.Omitted, RowCount = count, Reason = "Some references could not be resolved or exceeded the 25-reference limit.",
+                CollectedAtUtc = DateTimeOffset.UtcNow,
+            });
+        else
+            ctx.Coverage.Collected("tables", count, absenceMeaning: "NO_REFERENCED_USER_TABLES");
     }
+
+    internal static void RecordTableError(CommandContext ctx, int number, string message)
+    {
+        var status = number switch
+        {
+            229 or 297 or 300 => CoverageStatus.PermissionDenied,
+            -2 => CoverageStatus.Timeout,
+            _ => CoverageStatus.Error,
+        };
+        ctx.Coverage.Unavailable("tables", status, message);
+        ctx.Warn($"Referenced table summary unavailable: {message}");
+    }
+
+    private static string QualifiedPlanTable(JsonObject entry, string table) =>
+        entry["database"]?.GetValue<string>() is { Length: > 0 } db ? $"{db}.{table}" : table;
 }

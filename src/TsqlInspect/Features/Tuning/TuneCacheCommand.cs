@@ -90,7 +90,7 @@ internal static class TuneCacheCommand
         });
         cmd.Doc(new CommandDoc
         {
-            Output = "{source, sort, window?, summary:{statements, total, bySeverity, byId:{id: count}}, statements:[{rank, queryHash, planHandle?, queryId?, planId?, database, object, statementText, metrics:{executions, totalCpuMs, avgCpuMs, totalDurationMs, avgDurationMs, minDurationMs, maxDurationMs, avgLogicalReads, avgRows, avgGrantKb, avgUsedGrantKb, spills, planCount, ageHours, executionsPerMinute, pctOfTotalCpu}, plan?:{estimatedCost, degreeOfParallelism, nonParallelPlanReason, hotspots[]}, findings:[" + FindingOutput.FindingShape + "], next[]}], " + FindingOutput.RulesShape + "}",
+            Output = "{source, sort, window?, findings:[" + FindingOutput.FindingShape + "], summary:{statements, total, bySeverity, byId:{id: count}}, statements:[{rank, queryHash, planHandle?, queryId?, planId?, database, object, statementText, metrics:{executions, totalCpuMs, avgCpuMs, totalDurationMs, avgDurationMs, minDurationMs, maxDurationMs, avgLogicalReads, avgRows, avgGrantKb, avgUsedGrantKb, spills, planCount, ageHours, executionsPerMinute, pctOfTotalCpu}, plan?:{estimatedCost, degreeOfParallelism, nonParallelPlanReason, hotspots[]}, findingIds[], next[]}], " + FindingOutput.RulesShape + "}",
             Examples =
             [
                 "tsqlinspect tune cache",
@@ -157,27 +157,36 @@ internal static class TuneCacheCommand
                 }
             }
 
-            var all = statements.SelectMany(x => x.Findings).ToList();
-            ctx.RowCount = statements.Count;
-            var summary = FindingOutput.Summary(all);
             var result = new JsonObject
             {
                 ["source"] = src,
                 ["sort"] = sortBy,
             };
             if (windowJson is not null) result["window"] = windowJson;
-            result["summary"] = new JsonObject
-            {
-                ["statements"] = statements.Count,
-                ["total"] = all.Count,
-                ["bySeverity"] = summary["bySeverity"]!.DeepClone(),
-                ["byId"] = summary["byId"]!.DeepClone(),
-            };
-            result["statements"] = Json.Array(statements.Select(x => (JsonNode?)x.Json));
+            var all = AddStatementResults(ctx, result, statements);
             FindingOutput.AddRules(ctx, noRules, result, all);
             return result;
         });
         return cmd;
+    }
+
+    internal static List<Finding> AddStatementResults(CommandContext ctx, JsonObject result, List<(JsonObject Json, List<Finding> Findings)> statements)
+    {
+        var all = new List<Finding>();
+        foreach (var (statement, findings) in statements)
+        {
+            var rank = statement["rank"]!.GetValue<int>();
+            foreach (var finding in findings) finding.At("rank", rank).SkipRuleNext();
+            statement["findingIds"] = Json.Strings(findings.Select(f => f.Id).Distinct());
+            all.AddRange(findings);
+        }
+        var summary = FindingOutput.Summary(all);
+        summary["statements"] = statements.Count;
+        result["summary"] = summary;
+        result["findings"] = FindingOutput.Array(ctx, all);
+        result["statements"] = Json.Array(statements.Select(x => (JsonNode?)x.Json));
+        ctx.RowCount = statements.Count;
+        return all;
     }
 
     private static (JsonObject, List<Finding>) FromCacheRow(CommandContext ctx, Row row, int rank, bool noPlans, (JsonObject? Analysis, string? Error) plan)
@@ -211,8 +220,7 @@ internal static class TuneCacheCommand
             }
             else if (error is not null) o["planError"] = error;
         }
-        foreach (var f in findings) f.SkipRuleNext();
-        o["findings"] = FindingOutput.Array(ctx, findings);
+
         var planDb = row.Str("database_name") ?? ctx.Database;
         o["next"] = new JsonArray(NextActions.PlanGet(handle, startOffset, endOffset, planDb).ToJson());
         return (o, findings);
@@ -296,8 +304,7 @@ internal static class TuneCacheCommand
                 o["plan"] = facts;
                 if (pid is not null) next.Add(NextActions.QueryStorePlan(pid.Value, s.Database));
             }
-            foreach (var f in findings) f.SkipRuleNext();
-            o["findings"] = FindingOutput.Array(ctx, findings);
+
             o["next"] = Json.Array(next.Select(a => (JsonNode?)a.ToJson()));
             list.Add((o, findings));
         }

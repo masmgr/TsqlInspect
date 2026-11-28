@@ -116,12 +116,12 @@ public class XmlJsonTests
         var o = XmlJson.Convert(x)!.AsObject();
         Assert.Equal(7, o["id"]!.GetValue<long>());
         Assert.Equal("a", o["name"]!.GetValue<string>());
-        Assert.Equal(1.5m, o["v"]!.GetValue<decimal>());
+        Assert.Equal(1.5m, o["v"]![0]!.GetValue<decimal>());
         Assert.Equal(["x", "y"], o["item"]!.AsArray().Select(i => i!.GetValue<string>()));
-        Assert.True(o["flag"]!.GetValue<bool>());
-        Assert.Equal("007", o["code"]!.GetValue<string>());
-        Assert.Equal("text", o["e"]!["#text"]!.GetValue<string>());
-        Assert.Equal("k", o["e"]!["kind"]!.GetValue<string>());
+        Assert.True(o["flag"]![0]!.GetValue<bool>());
+        Assert.Equal("007", o["code"]![0]!.GetValue<string>());
+        Assert.Equal("text", o["e"]![0]!["#text"]!.GetValue<string>());
+        Assert.Equal("k", o["e"]![0]!["kind"]!.GetValue<string>());
     }
 
     [Fact]
@@ -130,9 +130,9 @@ public class XmlJsonTests
         var xml = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Samples", "scheduler-monitor-record.xml"));
         var o = XmlJson.Parse(xml)!;
         Assert.Equal("RING_BUFFER_SCHEDULER_MONITOR", o["type"]!.GetValue<string>());
-        var health = o["SchedulerMonitorEvent"]!["SystemHealth"]!;
-        Assert.Equal(12, health["ProcessUtilization"]!.GetValue<long>());
-        Assert.Equal(80, health["SystemIdle"]!.GetValue<long>());
+        var health = o["SchedulerMonitorEvent"]![0]!["SystemHealth"]![0]!;
+        Assert.Equal(12, health["ProcessUtilization"]![0]!.GetValue<long>());
+        Assert.Equal(80, health["SystemIdle"]![0]!.GetValue<long>());
     }
 
     [Fact]

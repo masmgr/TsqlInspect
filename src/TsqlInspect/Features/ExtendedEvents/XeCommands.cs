@@ -40,7 +40,8 @@ public static class XeCommands
             var sessions = await s.RowsAsync(XeReader.Scope(XeReader.SessionsSql, db), null, ct);
             var targets = await s.RowsAsync(XeReader.Scope(XeReader.TargetsSql, db), new Dictionary<string, object?> { ["@session"] = null }, ct);
             var list = ctx.Limit(sessions, "sessions");
-            ctx.RowCount = sessions.Count;
+            ctx.TotalCount = sessions.Count;
+            ctx.RowCount = list.Count;
             return new JsonObject
             {
                 ["scope"] = db ? "database" : "server",
@@ -248,7 +249,7 @@ public static class XeCommands
             await using var s = await ctx.OpenAsync(ct);
             var (_, r) = await ReadPreferFileAsync(ctx, s, SystemHealth, src, new XeFilter([], from, to, null), 0, ct);
             var events = r.Events;
-            ctx.RowCount = events.Count;
+            ctx.TotalCount = events.Count;
 
             var components = events.Where(e => e.Name == "sp_server_diagnostics_component_result").ToList();
             var latest = components.GroupBy(e => XeEventParser.DataText(e, "component") ?? "?")

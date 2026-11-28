@@ -58,7 +58,8 @@ public static class RingBufferCommands
                 GROUP BY rb.ring_buffer_type
                 ORDER BY rb.ring_buffer_type;
                 """, null, ct, ctx.RowLimit);
-            ctx.RowCount = rs.TotalRows;
+            ctx.RowCount = rs.Rows.Count;
+            ctx.TotalCount = rs.TotalRows;
             var rows = ctx.RowsToJson(rs, "ringBuffers");
             foreach (var row in rows.OfType<JsonObject>())
             {
@@ -118,6 +119,7 @@ public static class RingBufferCommands
                 """, new Dictionary<string, object?> { ["@type"] = full, ["@from"] = from }, ct, max);
             if (rs.Truncated) ctx.MarkTruncated($"records: returned {rs.Rows.Count}, more are available (use --top or --since)");
             ctx.RowCount = rs.Rows.Count;
+            if (!rs.Truncated) ctx.TotalCount = rs.TotalRows;
             var asRaw = ctx.Get(raw);
             return new JsonObject
             {

@@ -23,6 +23,7 @@ public sealed class CommandContext(ParseResult parse, string commandPath)
     public string? Server { get; private set; }
     public string? Database { get; private set; }
     public long? RowCount { get; set; }
+    public long? TotalCount { get; set; }
     public string? RulesVersion { get; set; }
     public CoverageTracker Coverage { get; } = new();
     public List<string> Truncations { get; } = [];

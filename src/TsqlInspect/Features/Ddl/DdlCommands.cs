@@ -165,7 +165,8 @@ public static class DdlCommands
             if (where is "all" or "column")
                 total += await SearchColumnsAsync(s, ctx, re, schemaName, summary, result, ct);
 
-            ctx.RowCount = total;
+            ctx.TotalCount = total;
+            ctx.RowCount = result.Select(p => p.Value).OfType<JsonArray>().Sum(a => (long)a.Count);
             return result;
         });
         return cmd;

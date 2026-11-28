@@ -56,7 +56,8 @@ public static class PlanOutput
     public static AnalyzeOptions AnalyzeOptionsFor(CommandContext ctx, bool includeOperators) => new()
     {
         IncludeOperators = includeOperators,
-        StatementTextLimit = ctx.MaxChars > 0 ? ctx.MaxChars : 4000,
+        StatementTextLimit = ctx.MaxChars,
+        StatementTextTruncated = () => ctx.MarkTruncated($"statements[].text limited to {ctx.MaxChars} chars (use --max-chars 0 for full text)"),
     };
 
     /// <summary>The --save path for plan <paramref name="index"/>: unchanged for a single plan, otherwise name_N.ext (default .sqlplan).</summary>

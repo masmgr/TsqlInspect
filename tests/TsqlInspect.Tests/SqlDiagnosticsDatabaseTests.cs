@@ -1,4 +1,6 @@
 using Microsoft.Data.SqlClient;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using TsqlInspect.Data;
 using TsqlInspect.Features.Plans;
 using TsqlInspect.Features.QueryStore;
@@ -6,10 +8,94 @@ using TsqlInspect.Features.Tuning;
 
 namespace TsqlInspect.Tests;
 
-[Trait("Category", "Database")]
+[CollectionDefinition("Database CLI output", DisableParallelization = true)]
+public sealed class DatabaseCliCollection;
+
+[Collection("Database CLI output"), Trait("Category", "Database")]
 public class SqlDiagnosticsDatabaseTests
 {
     private const string TestConnection = "TSQLINSPECT_TEST_CONNECTION";
+
+    private static async Task<JsonObject> RunCliAsync(params string[] args)
+    {
+        var db = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable(TestConnection));
+        var argv = new List<string>(args) { "-S", db.DataSource, "-d", db.InitialCatalog };
+        if (db.TrustServerCertificate) argv.Add("-C");
+        if (!db.IntegratedSecurity) argv.AddRange(["-U", db.UserID, "-P", db.Password]);
+        var stdout = Console.Out;
+        using var capture = new StringWriter();
+        try
+        {
+            Console.SetOut(capture);
+            var code = await CliRunner.RunAsync([.. argv]);
+            Assert.True(code == 0, capture.ToString());
+            var response = JsonNode.Parse(capture.ToString())!.AsObject();
+            Assert.Equal("3", response["meta"]!["schemaVersion"]!.GetValue<string>());
+            return response;
+        }
+        finally
+        {
+            Console.SetOut(stdout);
+        }
+    }
+
+    [DatabaseFact]
+    public async Task QueryWritesExactDecimalNumbersAndSeparatesReturnedAndTotalRows()
+    {
+        const string digits = "99999999999999999999999999999999999999";
+        var sql = $"SELECT v FROM (VALUES (0), (CAST('{digits}' AS decimal(38,0))), (NULL)) t(v) ORDER BY v DESC";
+        var response = await RunCliAsync("query", "--sql", sql, "--max-rows", "2", "--max-chars", "4");
+        var set = response["data"]!["batches"]![0]!["resultSets"]![0]!;
+        var rows = set["rows"]!.AsArray();
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, r => Assert.Equal(JsonValueKind.Number, r!["v"]!.GetValueKind()));
+        Assert.Equal(digits, rows[0]!["v"]!.ToJsonString());
+        foreach (var counts in new[] { set, response["meta"]! })
+        {
+            Assert.Equal(2, counts["returnedCount"]!.GetValue<int>());
+            Assert.Equal(2, counts["rowCount"]!.GetValue<int>());
+            Assert.Equal(3, counts["totalCount"]!.GetValue<int>());
+        }
+    }
+
+    [DatabaseFact]
+    public async Task DescribeKeepsPerItemResultsForOneOrManyInputs()
+    {
+        const string missing = "dbo.MissingContractTestObject";
+        var single = await RunCliAsync("objects", "describe", missing);
+        var many = await RunCliAsync("objects", "describe", missing, "sys.objects");
+        Assert.True(JsonNode.DeepEquals(Assert.Single(single["data"]!["objects"]!.AsArray()), many["data"]!["objects"]![0]));
+        Assert.Equal("NOT_FOUND", single["data"]!["objects"]![0]!["error"]!["code"]!.GetValue<string>());
+        Assert.True(many["data"]!["objects"]![1]!["ok"]!.GetValue<bool>());
+    }
+
+    [DatabaseFact]
+    public async Task PresetsKeepNamedResultSetArraysForOneOrManySets()
+    {
+        var single = await RunCliAsync("sys", "run", "active");
+        var many = await RunCliAsync("sys", "run", "tempdb");
+        Assert.Equal("resultSet0", Assert.Single(single["data"]!["resultSets"]!.AsArray())!["name"]!.GetValue<string>());
+        var sets = many["data"]!["resultSets"]!.AsArray();
+        Assert.Equal(new[] { "summary", "sessions" }, sets.Select(s => s!["name"]!.GetValue<string>()));
+        Assert.All(sets, s => Assert.Equal(s!["returnedCount"]!.GetValue<int>(), s["rows"]!.AsArray().Count));
+    }
+
+    [DatabaseFact]
+    public async Task TuneQueryDistinguishesEmptySkippedAndUnresolvedTables()
+    {
+        var empty = await RunCliAsync("tune", "query", "--sql", "SELECT 1");
+        Assert.Equal("complete", empty["meta"]!["completeness"]!.GetValue<string>());
+        var tables = empty["data"]!["coverage"]!["tables"]!;
+        Assert.Equal("collected", tables["status"]!.GetValue<string>());
+        Assert.Equal(0, tables["rowCount"]!.GetValue<int>());
+        var skipped = await RunCliAsync("tune", "query", "--sql", "SELECT 1", "--no-tables");
+        Assert.Equal("notRequested", skipped["data"]!["coverage"]!["tables"]!["status"]!.GetValue<string>());
+        var db = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable(TestConnection));
+        var otherDb = db.InitialCatalog.Equals("master", StringComparison.OrdinalIgnoreCase) ? "tempdb" : "master";
+        var unresolved = await RunCliAsync("tune", "query", "--sql", $"SELECT COUNT(*) FROM {otherDb}.sys.objects");
+        Assert.Equal("partial", unresolved["meta"]!["completeness"]!.GetValue<string>());
+        Assert.Equal("omitted", unresolved["data"]!["coverage"]!["tables"]!["status"]!.GetValue<string>());
+    }
 
     private sealed class DatabaseFactAttribute : FactAttribute
     {

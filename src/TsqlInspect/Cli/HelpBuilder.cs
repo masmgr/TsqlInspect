@@ -111,7 +111,7 @@ public static class HelpBuilder
         var c = new JsonObject
         {
             ["output"] = "stdout always receives exactly one JSON object (compact; add --pretty to indent). Nothing else is written to stdout. (Note: --help / -h / --version emit plain text; use `tsqlinspect help` for JSON documentation.)",
-            ["successEnvelope"] = JsonNode.Parse("""{"ok":true,"command":"<command path>","data":"<command specific, see each command's output>","meta":{"tool":"tsqlinspect","version":"x","schemaVersion":"2","rulesVersion":"...","completeness":"complete|partial","server":"...","database":"...","elapsedMs":12,"rowCount":3,"truncated":false,"truncation":["why/what was cut"],"warnings":["non fatal problems"]}}"""),
+            ["successEnvelope"] = JsonNode.Parse("""{"ok":true,"command":"<command path>","data":"<command specific, see each command's output>","meta":{"tool":"tsqlinspect","version":"x","schemaVersion":"3","rulesVersion":"...","completeness":"complete|partial","server":"...","database":"...","elapsedMs":12,"rowCount":3,"returnedCount":3,"totalCount":5,"truncated":true,"truncation":["why/what was cut"],"warnings":["non fatal problems"]}}"""),
             ["errorEnvelope"] = JsonNode.Parse("""{"ok":false,"command":"<command path>","error":{"code":"SQL_ERROR","retryable":false,"message":"...","hint":"how to fix","details":{},"sqlErrors":[{"number":208,"severity":16,"state":1,"line":1,"message":"..."}]}}"""),
             ["exitCodes"] = Json.Array(ErrorCodes.All.Select(e => (JsonNode?)new JsonObject { ["code"] = e.Code, ["exitCode"] = e.Exit, ["meaning"] = e.Meaning })
                 .Prepend(new JsonObject { ["code"] = "OK", ["exitCode"] = 0, ["meaning"] = "Success." })),

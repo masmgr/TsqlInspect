@@ -93,7 +93,8 @@ public static class QueryStoreCommands
                 ["@text"] = SqlText.ToLikePattern(ctx.Get(search)),
                 ["@len"] = ctx.Get(textLength),
             }, ct);
-            ctx.RowCount = rs.TotalRows;
+            ctx.RowCount = rs.Rows.Count;
+            ctx.TotalCount = rs.TotalRows;
             return new JsonObject
             {
                 ["window"] = TimeWindow.ToJson(ctx, from, to),
@@ -157,7 +158,8 @@ public static class QueryStoreCommands
                     ctx.Warn($"Wait statistics unavailable: {ex.Message}");
                 }
             }
-            ctx.RowCount = plans.TotalRows;
+            ctx.RowCount = plans.Rows.Count;
+            ctx.TotalCount = plans.TotalRows;
             return result;
         });
         return cmd;
@@ -201,7 +203,8 @@ public static class QueryStoreCommands
                 ["@min"] = ctx.Get(minExecutions),
                 ["@len"] = ctx.Get(textLength),
             }, ct);
-            ctx.RowCount = rs.TotalRows;
+            ctx.RowCount = rs.Rows.Count;
+            ctx.TotalCount = rs.TotalRows;
             var queries = ctx.RowsToJson(rs, "queries", camelCase: true);
             foreach (var q in queries.OfType<JsonObject>())
             {
@@ -274,7 +277,8 @@ public static class QueryStoreCommands
             await using var s = await ctx.OpenAsync(ct);
             await QueryStoreGuard.EnsureEnabledAsync(s, ctx, ct);
             var rs = await s.QueryAsync(QueryStoreSql.Forced(s.MajorVersion), null, ct, ctx.RowLimit);
-            ctx.RowCount = rs.TotalRows;
+            ctx.RowCount = rs.Rows.Count;
+            ctx.TotalCount = rs.TotalRows;
             return new JsonObject { ["plans"] = ctx.RowsToJson(rs, "plans", camelCase: true) };
         });
         return cmd;

@@ -5,6 +5,20 @@ namespace TsqlInspect.Tests;
 
 public class DeadlockAnalyzerTests
 {
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void RelatedIndexesAlwaysUseSameArray(int count)
+    {
+        var resources = new XElement("resource-list", Enumerable.Range(0, count)
+            .Select(i => new XElement("keylock", new XAttribute("indexname", $"ix{i}"))));
+        var graph = new XElement("deadlock", new XElement("process-list", new XElement("process", new XAttribute("id", "p1"))), resources);
+        var finding = Assert.Single(DeadlockAnalyzer.Analyze(XeEventParser.ParseDeadlock(graph)));
+        Assert.Equal(count, finding.Facts["indexes"]!.AsArray().Count);
+        Assert.Null(finding.Target["index"]);
+    }
+
     [Fact]
     public void DeadlockAnalyzer_ClassifiesPatterns_And_GeneratesNextCommands()
     {

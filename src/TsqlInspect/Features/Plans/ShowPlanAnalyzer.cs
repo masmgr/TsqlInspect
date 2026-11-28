@@ -12,6 +12,7 @@ public sealed record AnalyzeOptions
 {
     /// <summary>Max characters of statement text (0 = unlimited).</summary>
     public int StatementTextLimit { get; init; } = 4000;
+    public Action? StatementTextTruncated { get; init; }
     /// <summary>Include the flattened operator list (the text tree is always included).</summary>
     public bool IncludeOperators { get; init; } = true;
 }
@@ -162,7 +163,10 @@ public static class ShowPlanAnalyzer
         var rawText = Attr(stmt, "StatementText")?.Trim();
         var text = rawText;
         if (text is not null && options.StatementTextLimit > 0 && text.Length > options.StatementTextLimit)
+        {
             text = text[..options.StatementTextLimit] + "…";
+            options.StatementTextTruncated?.Invoke();
+        }
 
         void Issue(string severity, string kind, string message, int? nodeId = null, JsonObject? data = null) =>
             issues.Add(BuildIssue(severity, kind, message, statementId, nodeId, data));
@@ -300,6 +304,7 @@ public static class ShowPlanAnalyzer
                 ["table"] = table,
                 ["statistics"] = Plain(Attr(si, "Statistics")),
             };
+            AddIfNotNull(entry, "database", Attr(si, "Database"));
             AddIfNotNull(entry, "lastUpdate", Attr(si, "LastUpdate"));
             AddIfNotNull(entry, "modificationCount", Dbl(si, "ModificationCount"));
             AddIfNotNull(entry, "samplingPercent", Round(Dbl(si, "SamplingPercent")));
@@ -1156,11 +1161,11 @@ public static class ShowPlanAnalyzer
             var items = group.Select(e =>
             {
                 var refs = e.Elements(Ns + "ColumnReference").ToList();
-                if (refs.Count > 0) return (JsonNode?)Json.Strings(refs.Select(ColumnRef));
                 var attrs = AttributesToJson(e);
-                return attrs.Count > 0 ? attrs : JsonValue.Create(true);
+                if (refs.Count > 0) attrs["columns"] = Json.Strings(refs.Select(ColumnRef));
+                return (JsonNode?)attrs;
             }).ToList();
-            o[Json.CamelCase(group.Key)] = items.Count == 1 ? items[0] : Json.Array(items);
+            o[Json.CamelCase(group.Key)] = Json.Array(items);
         }
         return o;
     }

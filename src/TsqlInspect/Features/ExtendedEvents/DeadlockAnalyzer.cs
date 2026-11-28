@@ -27,8 +27,7 @@ public static class DeadlockAnalyzer
         {
             var first = distinctObjects[0];
             f.At("database", first.Database).At("object", first.Object);
-            if (distinctObjects.Count > 1)
-                f.Fact("objects", distinctObjects.Select(x => x.Object).ToArray());
+            f.Fact("objects", distinctObjects.Select(x => x.Object).ToArray());
         }
         else if (processes.Select(p => p["database"]?.GetValue<string>()).FirstOrDefault(d => !string.IsNullOrWhiteSpace(d)) is { } procDb)
         {
@@ -40,8 +39,7 @@ public static class DeadlockAnalyzer
             .Where(s => !string.IsNullOrWhiteSpace(s))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
-        if (indexes.Count == 1) f.At("index", indexes[0]);
-        else if (indexes.Count > 1) f.Fact("indexes", indexes.ToArray());
+        f.Fact("indexes", indexes.ToArray());
 
         var isolationLevels = processes
             .Select(p => p["isolationLevel"]?.GetValue<string>())
