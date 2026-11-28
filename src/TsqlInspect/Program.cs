@@ -24,13 +24,12 @@ namespace TsqlInspect
             {
                 var path = parse.CommandResult.Command.PathOf();
                 var messages = parse.Errors.Select(e => e.Message.Replace("\n\t", " ").Trim()).ToList();
-                var error = Handler.Error(
+                var error = new CliException(
                     ErrorCodes.InvalidArgument,
                     string.Join(" ", messages),
                     path.Length > 0 ? $"Run `tsqlinspect help {path}` for the JSON documentation of this command." : "Run `tsqlinspect help` to list all commands.",
                     messages.Count > 1 ? Json.Strings(messages) : null);
-                Json.Write(Handler.Failure(path, error), parse.GetValue(GlobalOptions.Pretty));
-                return ErrorCodes.ExitCodeFor(ErrorCodes.InvalidArgument);
+                return Handler.WriteFailure(new CommandContext(parse, path), error);
             }
 
             return await parse.InvokeAsync(new InvocationConfiguration { EnableDefaultExceptionHandler = false });

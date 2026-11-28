@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using Microsoft.Data.SqlClient;
 using TsqlInspect.Cli;
 using TsqlInspect.Data;
+using TsqlInspect.Diagnostics;
 using TsqlInspect.Output;
 
 namespace TsqlInspect.Features.Objects;
@@ -35,6 +36,7 @@ public static class ObjectsCommands
         };
         cmd.Doc(new CommandDoc
         {
+            Execution = NextExecution.Metadata,
             Output = "{objects:[{schema, name, fullName, type, typeCode, typeDesc, objectId, parent, createDate, modifyDate}], counts:{<type>: n}}",
             Examples =
             [
@@ -115,6 +117,7 @@ public static class ObjectsCommands
         cmd.Doc(new CommandDoc
         {
             Output = "Single name: {object:{schema,name,fullName,type,typeCode,typeDesc,objectId,description,createDate,modifyDate}, columns:[...], indexes:[...], foreignKeys:[...], referencedBy:[...], checkConstraints:[], triggers:[], parameters:[] (modules), firstResultSet:[] (procedures), rowCount, reservedKB, usedKB}. Multiple names: {objects:[{input, ok:true, object, ...} | {input, ok:false, error:{...}}]}",
+            Execution = NextExecution.Metadata,
             Examples =
             [
                 "tsqlinspect objects describe dbo.Orders",

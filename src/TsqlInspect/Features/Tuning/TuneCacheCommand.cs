@@ -110,7 +110,7 @@ internal static class TuneCacheCommand
         {
             var src = ctx.Get(source);
             var sortBy = ctx.Get(sort);
-            var n = Math.Clamp(ctx.Get(top), 1, 200);
+            var n = ctx.Get(top);
             var len = Math.Max(50, ctx.Get(textLength));
             await using var s = await ctx.OpenAsync(ct);
 

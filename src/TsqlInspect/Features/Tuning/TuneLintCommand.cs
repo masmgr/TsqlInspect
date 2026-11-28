@@ -24,6 +24,7 @@ internal static class TuneLintCommand
         cmd.Exclusive(sql, file).Exclusive(sql, obj).Exclusive(file, obj).RequireOneOf(sql, file, obj);
         cmd.Doc(new CommandDoc
         {
+            Variant = new("--object is supplied", p => p.GetValue(obj) is not null, true, NextExecution.Metadata),
             RequiresConnection = false,
             Output = "{source, lines, parseErrors:[{line, column, number, message}], summary:{total, bySeverity, byId}, findings:[" + FindingOutput.FindingShape + "], " + FindingOutput.RulesShape + "}",
             Examples =

@@ -89,7 +89,7 @@ public static class XeCommands
         var session = new Argument<string>("session") { Description = "Session name (see `tsqlinspect xe sessions`), e.g. system_health." };
         var events = CliOptions.List("--event", "Only these event names (repeatable or comma separated), e.g. error_reported, xml_deadlock_report, sql_batch_completed.");
         var search = new Option<string?>("--search") { Description = "Only events whose XML contains this text (e.g. a database or object name)." };
-        var top = new Option<int>("--top") { Description = "Maximum events (newest first). 0 = all in the window.", DefaultValueFactory = _ => 100 };
+        var top = new Option<int>("--top") { Description = "Maximum events (newest first). 0 = all in the window.", DefaultValueFactory = _ => 100 }.Min(0);
         var src = new SourceOptions();
         var cmd = new DocumentedCommand("read", "Read events from an Extended Events session target (ring_buffer or event_file) as JSON: name, timestamp (UTC), data fields and actions.")
         {
@@ -118,7 +118,7 @@ public static class XeCommands
             var (from, to) = src.Window.Resolve(ctx);
             var names = (ctx.Get(events) ?? []).ToList();
             var filter = new XeFilter(names, from, to, ctx.Get(search));
-            var max = Math.Max(0, ctx.Get(top));
+            var max = ctx.Get(top);
 
             await using var s = await ctx.OpenAsync(ct);
             var db = await XeReader.IsDatabaseScopedAsync(s, ct);
@@ -163,7 +163,7 @@ public static class XeCommands
     private static Command CreateDeadlocks()
     {
         var session = new Option<string>("--session") { Description = "Session that captures xml_deadlock_report.", DefaultValueFactory = _ => SystemHealth };
-        var top = new Option<int>("--top") { Description = "Maximum deadlocks (newest first).", DefaultValueFactory = _ => 20 };
+        var top = new Option<int>("--top") { Description = "Maximum deadlocks (newest first).", DefaultValueFactory = _ => 20 }.Min(0);
         var includeXml = new Option<bool>("--include-xml") { Description = "Also return the raw deadlock graph XML." };
         var noRules = FindingOutput.NoRulesOption();
         var src = new SourceOptions("7d");
@@ -223,7 +223,7 @@ public static class XeCommands
 
     private static Command CreateHealth()
     {
-        var top = new Option<int>("--top") { Description = "Maximum rows per list (errors, component issues, recent events).", DefaultValueFactory = _ => 20 };
+        var top = new Option<int>("--top") { Description = "Maximum rows per list (errors, component issues, recent events).", DefaultValueFactory = _ => 20 }.Min(0);
         var src = new SourceOptions();
         var cmd = new DocumentedCommand("health", "Summary of the system_health session: sp_server_diagnostics component states, severe errors, long waits, scheduler/connectivity/security/memory ring buffer events and deadlock count.")
         {

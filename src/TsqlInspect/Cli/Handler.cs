@@ -29,9 +29,7 @@ public static class Handler
             }
             catch (Exception ex)
             {
-                var error = ToError(ex, ctx);
-                Json.Write(Failure(ctx.CommandPath, error, ctx), ctx.Pretty);
-                return ErrorCodes.ExitCodeFor(error["code"]!.GetValue<string>());
+                return WriteFailure(ctx, ex);
             }
         });
         return command;
@@ -45,16 +43,17 @@ public static class Handler
         ["meta"] = Meta(ctx),
     };
 
-    public static JsonObject Failure(string command, JsonObject error, CommandContext? ctx = null)
+    internal static int WriteFailure(CommandContext ctx, Exception ex)
     {
-        var o = new JsonObject
+        var error = ToError(ex);
+        Json.Write(new JsonObject
         {
             ["ok"] = false,
-            ["command"] = command,
+            ["command"] = ctx.CommandPath,
             ["error"] = error,
-        };
-        if (ctx is not null) o["meta"] = Meta(ctx);
-        return o;
+            ["meta"] = Meta(ctx),
+        }, ctx.Pretty);
+        return ErrorCodes.ExitCodeFor(error["code"]!.GetValue<string>());
     }
 
     private static JsonObject Meta(CommandContext ctx)
@@ -92,9 +91,10 @@ public static class Handler
         switch (ex)
         {
             case CliException cli:
-                return Error(cli.Code, cli.Message, cli.Hint, cli.Details?.DeepClone(), retryable: cli.Code == ErrorCodes.ConnectionFailed);
+                return Error(cli.Code, cli.Message, cli.Hint, cli.Details?.DeepClone(),
+                    retryable: cli.InnerException is SqlException cause && IsRetryableSql(cause.Number));
             case SqlException sql:
-                var e = Error(ErrorCodes.SqlError, sql.Message, SqlHint(sql), retryable: IsRetryableSql(sql));
+                var e = Error(ErrorCodes.SqlError, sql.Message, SqlHint(sql), retryable: IsRetryableSql(sql.Number));
                 e["sqlErrors"] = SqlErrors(sql);
                 return e;
             case OperationCanceledException:
@@ -112,7 +112,7 @@ public static class Handler
         }
     }
 
-    private static bool IsRetryableSql(SqlException sql) => sql.Number is -2 or 1205 or 1222 or 40197 or 40501 or 40613 or 10928 or 10929 or 10053 or 10054 or 10060;
+    internal static bool IsRetryableSql(int number) => number is -2 or 1205 or 1222 or 40197 or 40501 or 40613 or 10928 or 10929 or 10053 or 10054 or 10060;
 
     public static JsonArray SqlErrors(SqlException sql)
     {

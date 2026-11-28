@@ -216,7 +216,7 @@ internal static class TunePressureCommand
             var p = new Dictionary<string, object?>
             {
                 ["@minutes"] = Math.Clamp(ctx.Get(minutes), 1, 256),
-                ["@top"] = Math.Max(1, ctx.Get(top)),
+                ["@top"] = ctx.Get(top),
                 ["@len"] = Math.Max(50, ctx.Get(textLength)),
             };
             await using var s = await ctx.OpenAsync(ct);

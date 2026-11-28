@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using TsqlInspect.Cli;
 using TsqlInspect.Data;
+using TsqlInspect.Diagnostics;
 using TsqlInspect.Features.Objects;
 using TsqlInspect.Output;
 
@@ -39,6 +40,7 @@ public static class DdlCommands
         };
         cmd.Doc(new CommandDoc
         {
+            Execution = NextExecution.Metadata,
             Output = "{objects:[{input, ok:true, schema, name, fullName, type, typeCode, typeDesc, objectId, ddl, totalLines, lineRange?{start, end}, notes[]} | {input, ok:false, error:{code, message, hint, details}}]}",
             Examples =
             [

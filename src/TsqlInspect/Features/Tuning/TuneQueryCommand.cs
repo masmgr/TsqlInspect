@@ -53,6 +53,8 @@ internal static class TuneQueryCommand
         input.AddTo(cmd);
         cmd.Doc(new CommandDoc
         {
+            Execution = NextExecution.Compile,
+            Variant = new("--mode actual", p => p.GetValue(mode) == "actual", true, NextExecution.ExecuteUserSql),
             Output = "{mode:estimated|actual, plan:" + PlanOutput.Shape + ", tables:[{table, rows, heap, nonclusteredIndexes, missingIndexes, bestMissingImprovement, staleStatistics, next}], summary:{total, bySeverity, byId}, findings:[" + FindingOutput.FindingShape + "], " + FindingOutput.RulesShape + ", messages?[]}",
             Examples =
             [
@@ -64,6 +66,7 @@ internal static class TuneQueryCommand
             [
                 "Defaults to --mode estimated (safe: does not execute). Pass --mode actual for runtime rows, reads, spills, waits and self CPU/elapsed (executes directly without automatic rollback; use a read-only login on production).",
                 "Use typed --param name:type=value (e.g. --param id:int=42) to avoid introducing artificial implicit conversions.",
+                PlanCollector.EstimatedParameterNote,
                 "Combines plan findings, static code findings and referenced-table health into one prioritized findings[] list.",
             ],
         });
@@ -78,33 +81,9 @@ internal static class TuneQueryCommand
                 findings.AddRange(CodeSmells.Analyze(sql));
 
             await using var s = await ctx.OpenAsync(ct, readOnlyIntent: true);
-            var plans = new List<string>();
-            ExecutionResult? execResult = null;
-            if (runMode == "actual")
-            {
-                execResult = await BatchExecutor.ExecuteAsync(s, SqlText.SplitBatches(sql), parameters, 0, ct,
-                    beforeBatches: "SET STATISTICS XML ON", afterBatches: "SET STATISTICS XML OFF");
-                foreach (var rs in execResult.Batches.SelectMany(b => b.ResultSets))
-                {
-                    if (PlanOutput.IsPlanResultSet(rs)) plans.AddRange(PlanOutput.PlansIn(rs));
-                }
-            }
-            else
-            {
-                await s.ExecuteAsync("SET SHOWPLAN_XML ON", ct);
-                try
-                {
-                    foreach (var batch in SqlText.SplitBatches(sql))
-                    {
-                        foreach (var rs in await s.QueryAllAsync(batch, parameters, ct, userSql: true))
-                            plans.AddRange(PlanOutput.PlansIn(rs));
-                    }
-                }
-                finally
-                {
-                    await s.ExecuteAsync("SET SHOWPLAN_XML OFF", ct);
-                }
-            }
+            var actual = runMode == "actual";
+            var collected = await PlanCollector.CollectAsync(s, sql, parameters, actual, resultRows: 0, ct);
+            var plans = collected.Plans;
 
             var analyzeOptions = PlanOutput.AnalyzeOptionsFor(ctx, includeOperators: ctx.Get(includeOperators));
             var analyses = new List<JsonObject>();
@@ -139,7 +118,7 @@ internal static class TuneQueryCommand
             if (!ctx.Get(noTables))
                 result["tables"] = await BuildTablesAsync(s, ctx, sql, analyses, findings, ct);
 
-            if (execResult is not null && s.Messages.Count > 0)
+            if (actual && s.Messages.Count > 0)
             {
                 result["messages"] = Json.Strings(s.Messages);
             }

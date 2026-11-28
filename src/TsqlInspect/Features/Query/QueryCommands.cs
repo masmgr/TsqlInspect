@@ -2,6 +2,7 @@ using System.CommandLine;
 using System.Text.Json.Nodes;
 using TsqlInspect.Cli;
 using TsqlInspect.Data;
+using TsqlInspect.Diagnostics;
 using TsqlInspect.Output;
 
 namespace TsqlInspect.Features.Query;
@@ -53,6 +54,7 @@ public static class QueryCommands
         input.AddTo(cmd);
         cmd.Doc(new CommandDoc
         {
+            Execution = NextExecution.ExecuteUserSql,
             Output = "{batches:[{index, recordsAffected, resultSets:[{columns:[{name, type}], rows:[{<column>: value}], rowCount, truncated}]}], messages[]}",
             Examples =
             [

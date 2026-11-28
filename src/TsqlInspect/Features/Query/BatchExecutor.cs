@@ -1,4 +1,5 @@
 using System.Data;
+using Microsoft.Data.SqlClient;
 using TsqlInspect.Data;
 
 namespace TsqlInspect.Features.Query;
@@ -30,9 +31,10 @@ public static class BatchExecutor
         string? afterBatches = null)
     {
         var result = new ExecutionResult();
-        if (beforeBatches is not null) await s.ExecuteAsync(beforeBatches, ct);
+        var completed = false;
         try
         {
+            if (beforeBatches is not null) await s.ExecuteAsync(beforeBatches, ct);
             for (var i = 0; i < batches.Count; i++)
             {
                 var batch = new BatchResult { Index = i };
@@ -43,12 +45,18 @@ public static class BatchExecutor
                 await reader.CloseAsync();
                 batch.RecordsAffected = reader.RecordsAffected;
             }
+            completed = true;
+        }
+        catch (SqlException ex) when (ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("Batch execution was cancelled.", ex, ct);
         }
         finally
         {
             if (afterBatches is not null && s.Connection.State == ConnectionState.Open)
             {
-                try { await s.ExecuteAsync(afterBatches, CancellationToken.None); } catch { /* session cleanup */ }
+                try { await s.ExecuteAsync(afterBatches, CancellationToken.None); }
+                catch when (!completed) { /* Preserve the original SQL error or cancellation. */ }
             }
         }
         return result;

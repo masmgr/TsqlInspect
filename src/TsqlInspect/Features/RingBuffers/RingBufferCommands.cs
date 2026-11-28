@@ -74,7 +74,7 @@ public static class RingBufferCommands
     private static Command CreateRead()
     {
         var type = new Argument<string>("type") { Description = "Ring buffer type; case-insensitive and the RING_BUFFER_ prefix is optional, e.g. scheduler_monitor, RING_BUFFER_EXCEPTION." };
-        var top = new Option<int>("--top") { Description = "Maximum records (newest first).", DefaultValueFactory = _ => 50 };
+        var top = new Option<int>("--top") { Description = "Maximum records (newest first).", DefaultValueFactory = _ => 50 }.Min(0);
         var since = CliOptions.Time("--since", "Only records newer than this: ISO date/time or relative (30m, 6h, 1d).");
         var raw = new Option<bool>("--raw") { Description = "Return each record as XML text instead of converting it to JSON." };
         var cmd = new DocumentedCommand("read", "Read records of one ring buffer type, newest first, with the record XML converted to JSON (attributes and child elements become properties).")

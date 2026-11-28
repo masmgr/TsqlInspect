@@ -1,3 +1,5 @@
+using System.CommandLine;
+using TsqlInspect.Cli;
 using System.Text;
 using System.Text.Json.Nodes;
 using TsqlInspect.Output;
@@ -35,6 +37,7 @@ public sealed record NextAction(
     string Executable = "tsqlinspect",
     string ConnectionRef = "current")
 {
+    public bool RequiresConnection { get; init; } = true;
     public string Command => NextActions.FormatCommand(Executable, Argv);
 
     public JsonObject ToJson() => new()
@@ -44,6 +47,7 @@ public sealed record NextAction(
         ["executable"] = Executable,
         ["argv"] = Json.Strings(Argv),
         ["command"] = Command,
+        ["requiresConnection"] = RequiresConnection,
         ["connectionRef"] = ConnectionRef,
         ["expectedEvidence"] = Json.Strings(ExpectedEvidence),
         ["execution"] = Execution.ToJson(),
@@ -75,24 +79,22 @@ public static class NextActions
         }
         if (noOperators) argv.Add("--no-operators");
         AppendDatabase(argv, database);
-        return new NextAction(
+        return Create(
             "inspect-cached-plan",
             "Fetch and analyze the cached execution plan for this statement.",
             [.. argv],
-            ["executionPlan", "operators", "hotspots", "planFindings"],
-            NextExecution.ExistingData);
+            ["executionPlan", "operators", "hotspots", "planFindings"]);
     }
 
     public static NextAction QueryStoreQuery(long queryId, string? database = null)
     {
         var argv = new List<string> { "querystore", "query", queryId.ToString() };
         AppendDatabase(argv, database);
-        return new NextAction(
+        return Create(
             "inspect-querystore-query",
             "Inspect Query Store plans, runtime history and wait categories for this query.",
             [.. argv],
-            ["plans", "runtimeHistory", "waits"],
-            NextExecution.ExistingData);
+            ["plans", "runtimeHistory", "waits"]);
     }
 
     public static NextAction QueryStorePlan(long planId, string? database = null, bool noOperators = true)
@@ -100,36 +102,33 @@ public static class NextActions
         var argv = new List<string> { "querystore", "plan", planId.ToString() };
         if (noOperators) argv.Add("--no-operators");
         AppendDatabase(argv, database);
-        return new NextAction(
+        return Create(
             "inspect-querystore-plan",
             "Analyze the estimated execution plan stored in Query Store.",
             [.. argv],
-            ["executionPlan", "hotspots", "planFindings"],
-            NextExecution.ExistingData);
+            ["executionPlan", "hotspots", "planFindings"]);
     }
 
     public static NextAction PlanDiff(string beforeSpec, string afterSpec, string? database = null)
     {
         var argv = new List<string> { "plan", "diff", "--before", beforeSpec, "--after", afterSpec };
         AppendDatabase(argv, database);
-        return new NextAction(
+        return Create(
             "diff-plans",
             "Compare the baseline and current execution plans for cost, runtime and finding changes.",
             [.. argv],
-            ["planDiff", "resolvedFindings", "introducedFindings"],
-            NextExecution.ExistingData);
+            ["planDiff", "resolvedFindings", "introducedFindings"]);
     }
 
     public static NextAction TuneTable(string tableName, string? database = null)
     {
         var argv = new List<string> { "tune", "table", tableName };
         AppendDatabase(argv, database);
-        return new NextAction(
+        return Create(
             "inspect-table-tuning",
             $"Review indexes, missing-index candidates and statistics health for {tableName}.",
             [.. argv],
-            ["indexes", "missingIndexes", "statistics", "tableFindings"],
-            NextExecution.Metadata);
+            ["indexes", "missingIndexes", "statistics", "tableFindings"]);
     }
 
     public static NextAction DdlGet(string objectName, int? startLine = null, int? endLine = null, string? database = null)
@@ -142,24 +141,22 @@ public static class NextActions
             argv.Add("--line-numbers");
         }
         AppendDatabase(argv, database);
-        return new NextAction(
+        return Create(
             "inspect-ddl",
             $"Read the T-SQL definition of {objectName}.",
             [.. argv],
-            ["definition"],
-            NextExecution.Metadata);
+            ["definition"]);
     }
 
     public static NextAction ObjectsDescribe(string objectName, string? database = null)
     {
         var argv = new List<string> { "objects", "describe", objectName };
         AppendDatabase(argv, database);
-        return new NextAction(
+        return Create(
             "describe-object",
             $"Inspect columns, data types, keys and indexes of {objectName}.",
             [.. argv],
-            ["columnTypes", "indexes"],
-            NextExecution.Metadata);
+            ["columnTypes", "indexes"]);
     }
 
     /// <summary>Parses a `tsqlinspect ...` command string into a structured <see cref="NextAction"/>, attaching -d when appropriate.</summary>
@@ -169,22 +166,34 @@ public static class NextActions
     /// <summary>Builds a structured <see cref="NextAction"/> directly from pre-split argv tokens (avoiding shell re-parsing).</summary>
     public static NextAction FromArgv(IReadOnlyList<string> tokens, string? database = null)
     {
-        var executable = "tsqlinspect";
         var startIdx = tokens.Count > 0 && tokens[0].Equals("tsqlinspect", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
-
         var argv = tokens.Skip(startIdx).ToList();
-        var cmdPath = argv.Count >= 2 ? $"{argv[0]} {argv[1]}" : argv.Count == 1 ? argv[0] : "";
-        var group = argv.Count >= 1 ? argv[0] : "";
-
-        if (!string.IsNullOrEmpty(database)
-            && !HasDatabaseFlag(argv)
-            && (DatabaseScopedGroups.Contains(group) || DatabaseScopedCommands.Contains(cmdPath)))
+        var parsed = Commands.Value.Parse(argv.ToArray(), CommandTree.ParserConfig);
+        var cmdPath = parsed.CommandResult.Command.PathOf();
+        var group = cmdPath.Split(' ')[0];
+        var (id, purpose, evidence) = InferMetadata(cmdPath, argv);
+        var action = Create(id, purpose, [.. argv], evidence, parsed);
+        if (action.RequiresConnection && !string.IsNullOrEmpty(database) && !HasDatabaseFlag(argv)
+            && (DatabaseScopedGroups.Contains(group) || DatabaseScopedCommands.Contains(cmdPath) || cmdPath == "tune lint"))
         {
             AppendDatabase(argv, database);
+            return action with { Argv = [.. argv] };
         }
+        return action;
+    }
 
-        var (id, purpose, evidence, execution) = InferMetadata(cmdPath, argv);
-        return new NextAction(id, purpose, [.. argv], evidence, execution, executable);
+    private static readonly Lazy<RootCommand> Commands = new(CommandTree.Build);
+
+    private static NextAction Create(string id, string purpose, string[] argv, string[] evidence, ParseResult? parsed = null)
+    {
+        parsed ??= Commands.Value.Parse(argv, CommandTree.ParserConfig);
+        var doc = parsed.CommandResult.Command.GetDoc();
+        var variant = doc?.Variant;
+        if (variant is not null && !variant.Matches(parsed)) variant = null;
+        return new NextAction(id, purpose, argv, evidence, variant?.Execution ?? doc?.Execution ?? NextExecution.ExistingData)
+        {
+            RequiresConnection = variant?.RequiresConnection ?? doc?.RequiresConnection ?? true,
+        };
     }
 
     public static void AppendDatabase(List<string> argv, string? database)
@@ -197,27 +206,27 @@ public static class NextActions
     private static bool HasDatabaseFlag(List<string> argv) =>
         argv.Any(a => a is "-d" or "--database");
 
-    private static (string Id, string Purpose, string[] Evidence, NextExecution Execution) InferMetadata(string cmdPath, List<string> argv) =>
+    private static (string Id, string Purpose, string[] Evidence) InferMetadata(string cmdPath, List<string> argv) =>
         cmdPath.ToLowerInvariant() switch
         {
-            "plan get" => ("inspect-cached-plan", "Fetch and analyze the cached execution plan.", ["executionPlan", "planFindings"], NextExecution.ExistingData),
-            "plan actual" => ("run-actual-plan", "Execute the SQL directly (no automatic rollback) to collect actual runtime metrics.", ["actualPlan", "runtimeMetrics"], NextExecution.ExecuteUserSql),
-            "plan estimated" => ("compile-estimated-plan", "Compile an estimated execution plan without executing the SQL.", ["estimatedPlan", "planFindings"], NextExecution.Compile),
-            "plan diff" => ("diff-plans", "Compare two execution plans.", ["planDiff"], NextExecution.ExistingData),
-            "querystore query" or "qs query" => ("inspect-querystore-query", "Inspect Query Store plans and runtime history.", ["plans", "runtimeHistory"], NextExecution.ExistingData),
-            "querystore plan" or "qs plan" => ("inspect-querystore-plan", "Analyze a Query Store execution plan.", ["executionPlan", "planFindings"], NextExecution.ExistingData),
-            "tune table" => ("inspect-table-tuning", "Inspect table indexes, missing indexes and statistics.", ["indexes", "statistics"], NextExecution.Metadata),
-            "tune proc" => ("inspect-proc-tuning", "Analyze stored procedure statements, plans, tables and code.", ["statements", "findings"], NextExecution.ExistingData),
-            "tune cache" => ("inspect-plan-cache", "Inspect top resource-consuming cached statements.", ["statements", "findings"], NextExecution.ExistingData),
-            "tune snapshot" => ("capture-live-snapshot", "Capture a live wait/counter delta snapshot.", ["waitCategories", "findings"], NextExecution.TimedSample),
-            "objects describe" => ("describe-object", "Inspect object schema, columns and indexes.", ["columnTypes", "indexes"], NextExecution.Metadata),
-            "ddl get" => ("inspect-ddl", "Read the object T-SQL definition.", ["definition"], NextExecution.Metadata),
-            "xe deadlocks" => ("inspect-deadlocks", "Inspect recent deadlock graphs from system_health.", ["deadlocks"], NextExecution.ExistingData),
+            "plan get" => ("inspect-cached-plan", "Fetch and analyze the cached execution plan.", ["executionPlan", "planFindings"]),
+            "plan actual" => ("run-actual-plan", "Execute the SQL directly (no automatic rollback) to collect actual runtime metrics.", ["actualPlan", "runtimeMetrics"]),
+            "plan estimated" => ("compile-estimated-plan", "Compile an estimated execution plan without executing the SQL.", ["estimatedPlan", "planFindings"]),
+            "plan diff" => ("diff-plans", "Compare two execution plans.", ["planDiff"]),
+            "querystore query" or "qs query" => ("inspect-querystore-query", "Inspect Query Store plans and runtime history.", ["plans", "runtimeHistory"]),
+            "querystore plan" or "qs plan" => ("inspect-querystore-plan", "Analyze a Query Store execution plan.", ["executionPlan", "planFindings"]),
+            "tune table" => ("inspect-table-tuning", "Inspect table indexes, missing indexes and statistics.", ["indexes", "statistics"]),
+            "tune proc" => ("inspect-proc-tuning", "Analyze stored procedure statements, plans, tables and code.", ["statements", "findings"]),
+            "tune cache" => ("inspect-plan-cache", "Inspect top resource-consuming cached statements.", ["statements", "findings"]),
+            "tune snapshot" => ("capture-live-snapshot", "Capture a live wait/counter delta snapshot.", ["waitCategories", "findings"]),
+            "objects describe" => ("describe-object", "Inspect object schema, columns and indexes.", ["columnTypes", "indexes"]),
+            "ddl get" => ("inspect-ddl", "Read the object T-SQL definition.", ["definition"]),
+            "xe deadlocks" => ("inspect-deadlocks", "Inspect recent deadlock graphs from system_health.", ["deadlocks"]),
             "sys run" when argv.Count >= 3 && argv[2].Contains("delta", StringComparison.OrdinalIgnoreCase) =>
-                ($"sys-run-{argv[2]}", $"Run DMV delta preset '{argv[2]}'.", ["dmvDelta"], NextExecution.TimedSample),
+                ($"sys-run-{argv[2]}", $"Run DMV delta preset '{argv[2]}'.", ["dmvDelta"]),
             "sys run" when argv.Count >= 3 =>
-                ($"sys-run-{argv[2]}", $"Run DMV preset '{argv[2]}'.", ["dmvRows"], NextExecution.ExistingData),
-            _ => (Slug(cmdPath), $"Run `tsqlinspect {cmdPath}` to gather follow-up evidence.", ["followUpData"], NextExecution.ExistingData),
+                ($"sys-run-{argv[2]}", $"Run DMV preset '{argv[2]}'.", ["dmvRows"]),
+            _ => (Slug(cmdPath), $"Run `tsqlinspect {cmdPath}` to gather follow-up evidence.", ["followUpData"]),
         };
 
     private static string Slug(string text)

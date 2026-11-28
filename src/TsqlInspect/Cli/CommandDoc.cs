@@ -1,4 +1,5 @@
 using System.CommandLine;
+using TsqlInspect.Diagnostics;
 
 namespace TsqlInspect.Cli;
 
@@ -10,7 +11,12 @@ public sealed record CommandDoc
     public string[] Examples { get; init; } = [];
     public string[] Notes { get; init; } = [];
     public bool RequiresConnection { get; init; } = true;
+    public NextExecution Execution { get; init; } = NextExecution.ExistingData;
+    public ExecutionVariant? Variant { get; init; }
 }
+
+/// <summary>An argument-dependent override of the command's default connection and execution characteristics.</summary>
+public sealed record ExecutionVariant(string When, Func<ParseResult, bool> Matches, bool RequiresConnection, NextExecution Execution);
 
 /// <summary>A leaf command that carries its <see cref="CommandDoc"/>.</summary>
 public sealed class DocumentedCommand(string name, string? description = null) : Command(name, description)

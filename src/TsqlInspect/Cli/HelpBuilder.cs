@@ -92,7 +92,7 @@ public static class HelpBuilder
         var aliases = CommandAliases(c);
         if (aliases.Count > 0) o["aliases"] = Json.Strings(aliases);
         o["usage"] = Usage(c);
-        o["requiresConnection"] = doc?.RequiresConnection ?? true;
+        AddExecutionInfo(o, doc, detailed: false);
         o["description"] = c.Description;
         return o;
     }
@@ -122,6 +122,7 @@ public static class HelpBuilder
         };
         if (includeShapes)
         {
+            c["defaultExecution"] = NextExecution.ExistingData.ToJson();
             c["shapes"] = new JsonObject
             {
                 ["$PlanAnalysis"] = PlanOutput.Shape,
@@ -143,7 +144,7 @@ public static class HelpBuilder
         if (aliases.Count > 0) o["aliases"] = Json.Strings(aliases);
         o["description"] = c.Description;
         o["usage"] = Usage(c);
-        o["requiresConnection"] = doc?.RequiresConnection ?? true;
+        AddExecutionInfo(o, doc, detailed: !compactShapes || doc?.Execution != NextExecution.ExistingData || doc.Variant is not null);
         if (c.Arguments.Count > 0)
             o["arguments"] = Json.Array(c.Arguments.Select(a => (JsonNode?)DescribeArgument(a)));
         var options = c.Options.Where(x => !x.Recursive && !IsBuiltIn(x)).ToList();
@@ -157,6 +158,19 @@ public static class HelpBuilder
         if (doc?.Examples.Length > 0) o["examples"] = Json.Strings(doc.Examples);
         if (doc?.Notes.Length > 0) o["notes"] = Json.Strings(doc.Notes);
         return o;
+    }
+
+    private static void AddExecutionInfo(JsonObject command, CommandDoc? doc, bool detailed)
+    {
+        command["requiresConnection"] = doc?.RequiresConnection ?? true;
+        if (detailed) command["execution"] = (doc?.Execution ?? NextExecution.ExistingData).ToJson();
+        if (doc?.Variant is { } variant)
+            command["executionOverride"] = new JsonObject
+            {
+                ["when"] = variant.When,
+                ["requiresConnection"] = variant.RequiresConnection,
+                ["execution"] = variant.Execution.ToJson(),
+            };
     }
 
     private static string CompactOutput(string output) => output

@@ -14,6 +14,18 @@ public class CliTests
 {
     private static readonly RootCommand Root = CommandTree.Build();
 
+    [Theory]
+    [InlineData("xe read system_health")]
+    [InlineData("xe deadlocks")]
+    [InlineData("xe health")]
+    [InlineData("ringbuffer read scheduler_monitor")]
+    [InlineData("tune snapshot")]
+    public void TopRejectsNegativeButKeepsExplicitZero(string command)
+    {
+        Assert.NotEmpty(Root.Parse(command + " --top -1").Errors);
+        Assert.Empty(Root.Parse(command + " --top 0").Errors);
+    }
+
     [Fact]
     public void EveryCommand_HasDocumentation()
     {

@@ -35,6 +35,7 @@ public static class PlanCommands
         output.AddTo(cmd);
         cmd.Doc(new CommandDoc
         {
+            Execution = NextExecution.Compile,
             Output = PlanOutput.Shape,
             Examples =
             [
@@ -42,28 +43,15 @@ public static class PlanCommands
                 "tsqlinspect plan estimated --sql \"EXEC dbo.usp_GetOrders @CustomerId = 42\" --no-operators",
                 "tsqlinspect plan estimated --file report.sql --save report.sqlplan",
             ],
-            Notes = ["Variables must be declared inside the SQL. Batches that reference temp tables created in the same batch cannot be compiled by SHOWPLAN."],
+            Notes = [PlanCollector.EstimatedParameterNote, "Batches that reference temp tables created in the same batch cannot be compiled by SHOWPLAN."],
         });
         cmd.Handle(async (ctx, ct) =>
         {
             var sql = await input.ReadSqlAsync(ctx, ct);
             var parameters = input.ReadParams(ctx);
             await using var s = await ctx.OpenAsync(ct, readOnlyIntent: true);
-            var plans = new List<string>();
-            await s.ExecuteAsync("SET SHOWPLAN_XML ON", ct);
-            try
-            {
-                foreach (var batch in SqlText.SplitBatches(sql))
-                {
-                    foreach (var rs in await s.QueryAllAsync(batch, parameters, ct, userSql: true))
-                        plans.AddRange(PlanOutput.PlansIn(rs));
-                }
-            }
-            finally
-            {
-                await s.ExecuteAsync("SET SHOWPLAN_XML OFF", ct);
-            }
-            return await output.BuildAsync(ctx, plans, ct);
+            var collected = await PlanCollector.CollectAsync(s, sql, parameters, actual: false, resultRows: 0, ct);
+            return await output.BuildAsync(ctx, collected.Plans, ct);
         });
         return cmd;
     }
@@ -79,6 +67,7 @@ public static class PlanCommands
         cmd.Add(resultRows);
         cmd.Doc(new CommandDoc
         {
+            Execution = NextExecution.ExecuteUserSql,
             Output = PlanOutput.Shape.TrimEnd('}') + ", results:[{columns, rows, rowCount, truncated}], messages[]}",
             Examples =
             [
@@ -97,23 +86,10 @@ public static class PlanCommands
             var parameters = input.ReadParams(ctx);
             await using var s = await ctx.OpenAsync(ct, readOnlyIntent: true);
             var keep = Math.Max(0, ctx.Get(resultRows));
-            var exec = await BatchExecutor.ExecuteAsync(s, SqlText.SplitBatches(sql), parameters, keep, ct,
-                beforeBatches: "SET STATISTICS XML ON", afterBatches: "SET STATISTICS XML OFF");
-
-            var plans = new List<string>();
+            var collected = await PlanCollector.CollectAsync(s, sql, parameters, actual: true, keep, ct);
             var results = new JsonArray();
-            foreach (var rs in exec.Batches.SelectMany(b => b.ResultSets))
-            {
-                if (PlanOutput.IsPlanResultSet(rs))
-                {
-                    plans.AddRange(PlanOutput.PlansIn(rs));
-                }
-                else
-                {
-                    results.Add(QueryCommands.ResultSetJson(ctx, rs, "results"));
-                }
-            }
-            var data = await output.BuildAsync(ctx, plans, ct);
+            foreach (var rs in collected.Results) results.Add(QueryCommands.ResultSetJson(ctx, rs, "results"));
+            var data = await output.BuildAsync(ctx, collected.Plans, ct);
             data["results"] = results;
             data["messages"] = Json.Strings(s.Messages);
             return data;
@@ -285,6 +261,8 @@ public static class PlanCommands
         {
             RequiresConnection = false,
             Output = PlanDiffer.Shape,
+            Variant = new("--before or --after starts with qs: or cache:",
+                p => IsLivePlanSpec(p.GetValue(before) ?? "") || IsLivePlanSpec(p.GetValue(after) ?? ""), true, NextExecution.ExistingData),
             Examples =
             [
                 "tsqlinspect plan diff --before before.sqlplan --after after.sqlplan",

@@ -97,6 +97,8 @@ internal static class TuneTableCommand
         cmd.Doc(new CommandDoc
         {
             Output = "{table, context:{rows, sizeMb, uptimeHours, createDate, modifyDate, usageNote}, indexes:[{indexId, name, type, keys[], includes[], filter?, unique, primaryKey, disabled?, fillFactor, compression, rows, sizeMb, usage:{seeks, scans, lookups, updates, lastRead}, operational:{rowLockWaits, rowLockWaitMs, pageLockWaits, pageLockWaitMs, pageLatchWaitMs, pageIoLatchWaitMs, leafAllocations, lockEscalations, forwardedFetches}, fragmentation?:{pct, pageCount}}], missingIndexes:[{equality[], inequality[], include[], improvement, avgImpactPct, seeks, scans, createStatement, extendsIndex?}], statistics:[{name, columns, index, lastUpdated, rows, sampledPct, modifications, modifiedPct, noRecompute}], foreignKeys:[{name, references, columns[], indexed}], summary:{total, bySeverity, byId}, findings:[" + FindingOutput.FindingShape + "], " + FindingOutput.RulesShape + "}",
+            Execution = NextExecution.Metadata,
+            Variant = new("--fragmentation", p => p.GetValue(fragmentation), true, NextExecution.PageScan),
             Examples = ["tsqlinspect tune table sales.Orders", "tsqlinspect tune table dbo.AuditLog --fragmentation -d Sales"],
             Notes =
             [

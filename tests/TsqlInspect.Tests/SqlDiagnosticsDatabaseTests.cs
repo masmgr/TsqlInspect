@@ -1,4 +1,6 @@
 using Microsoft.Data.SqlClient;
+using TsqlInspect.Data;
+using TsqlInspect.Features.Plans;
 using TsqlInspect.Features.QueryStore;
 using TsqlInspect.Features.Tuning;
 
@@ -16,6 +18,65 @@ public class SqlDiagnosticsDatabaseTests
             if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(TestConnection)))
                 Skip = $"Set {TestConnection} to a SQL Server test database connection string.";
         }
+    }
+
+    private static Task<SqlSession> OpenSessionAsync()
+    {
+        var db = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable(TestConnection));
+        return SqlSession.OpenAsync(new ConnectionSettings
+        {
+            Server = db.DataSource, Database = db.InitialCatalog, Integrated = db.IntegratedSecurity,
+            User = db.UserID, Password = db.Password, TrustServerCertificate = db.TrustServerCertificate,
+        }, CancellationToken.None);
+    }
+
+    [DatabaseFact]
+    public async Task CollectorPreservesModesParametersAndBatches()
+    {
+        await using var session = await OpenSessionAsync();
+        await session.ExecuteAsync("CREATE TABLE #probe (n int)", CancellationToken.None);
+        const string script = "INSERT #probe VALUES (@n)\nGO\nSELECT n FROM #probe";
+        var parameters = new Dictionary<string, object?> { ["n"] = 42 };
+        var estimated = await PlanCollector.CollectAsync(session, script, parameters, false, 1, CancellationToken.None);
+        Assert.Equal(2, estimated.Plans.Count);
+        Assert.Empty(estimated.Results);
+        Assert.Equal(0, await session.ScalarAsync("SELECT COUNT(*) FROM #probe", null, CancellationToken.None));
+        var actual = await PlanCollector.CollectAsync(session, script, parameters, true, 1, CancellationToken.None);
+        Assert.Equal(2, actual.Plans.Count);
+        Assert.Equal(42, Assert.Single(Assert.Single(actual.Results).Rows).Int("n"));
+    }
+
+    [DatabaseFact]
+    public async Task CollectorRestoresSessionAfterErrorAndCancellation()
+    {
+        await using var session = await OpenSessionAsync();
+        var parameters = new Dictionary<string, object?>();
+        await Assert.ThrowsAsync<SqlException>(() => PlanCollector.CollectAsync(session,
+            "SELECT * FROM #missing_plan_test_table", parameters, false, 0, CancellationToken.None));
+        Assert.Equal(1, await session.ScalarAsync("SELECT 1", null, CancellationToken.None));
+
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => PlanCollector.CollectAsync(session,
+            "WAITFOR DELAY '00:00:30'", parameters, true, 0, cancel.Token));
+        var sets = await session.QueryAllAsync("SELECT 1 AS n", null, CancellationToken.None);
+        Assert.Equal(1, Assert.Single(Assert.Single(sets).Rows).Int("n"));
+    }
+
+    [DatabaseFact]
+    public async Task EstimatedCollectorCompilesTypedValuesAndQuotedText()
+    {
+        await using var session = await OpenSessionAsync();
+        var parameters = new Dictionary<string, object?>();
+        foreach (var (name, value) in new[] { ("text:nvarchar(40)", "O'Brien"), ("amount:decimal(9,2)", "34.56"),
+                     ("day:date", "2026-01-01"), ("optional:decimal", "null"), ("binary:varbinary", "0xFF") })
+        {
+            var (parameter, binding) = SqlParamParser.Parse(name, value);
+            parameters.Add(parameter, binding);
+        }
+        var plan = await PlanCollector.CollectAsync(session,
+            "SELECT @text, @amount, @day, @optional, @binary", parameters, false, 0, CancellationToken.None);
+        Assert.Single(plan.Plans);
+        Assert.Empty(plan.Results);
     }
 
     [DatabaseFact]

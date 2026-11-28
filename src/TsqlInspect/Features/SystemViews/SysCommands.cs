@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using TsqlInspect.Cli;
 using TsqlInspect.Data;
+using TsqlInspect.Diagnostics;
 using TsqlInspect.Features.Query;
 using TsqlInspect.Output;
 
@@ -75,6 +76,7 @@ public static class SysCommands
         cmd.Doc(new CommandDoc
         {
             Output = "{preset, category, parameters:{name: value}, rows:[{column: value}]} — presets with several result sets return resultSets:{<name>: rows[]} instead of rows. sql when --show-sql.",
+            Variant = new("preset name contains delta", p => p.GetValue(name)?.Contains("delta", StringComparison.OrdinalIgnoreCase) == true, true, NextExecution.TimedSample),
             Examples =
             [
                 "tsqlinspect sys run requests",

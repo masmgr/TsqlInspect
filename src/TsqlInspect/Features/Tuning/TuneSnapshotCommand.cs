@@ -91,7 +91,7 @@ internal static class TuneSnapshotCommand
     public static Command Create()
     {
         var seconds = new Option<int>("--seconds") { Description = "Sampling window in seconds (1-60).", DefaultValueFactory = _ => 5 }.Range(1, 60);
-        var top = new Option<int>("--top") { Description = "Rows of waits / files / requests to list.", DefaultValueFactory = _ => 10 };
+        var top = new Option<int>("--top") { Description = "Rows of waits / files / requests to list.", DefaultValueFactory = _ => 10 }.Min(0);
         var textLength = new Option<int>("--text-length") { Description = "Characters of statement text.", DefaultValueFactory = _ => 300 };
         var noRules = FindingOutput.NoRulesOption();
         var cmd = new DocumentedCommand("snapshot", "What the server is doing right now (sp_BlitzFirst style): samples waits, performance counters, file I/O and running requests over a short window and reports findings (blocking, poison waits, CPU pressure, compilations, slow I/O, maintenance running, long queries) plus the top wait categories.")
@@ -100,6 +100,7 @@ internal static class TuneSnapshotCommand
         };
         cmd.Doc(new CommandDoc
         {
+            Execution = NextExecution.TimedSample,
             Output = "{sampleSeconds, summary:{total, bySeverity, byId}, findings:[" + FindingOutput.FindingShape + "], waitCategories:[{category, topWaitType, waitMsPerSec, pct}], waits:[{waitType, category, waitMsPerSec, waitingTasks, avgWaitMs, signalPct}], counters:{batchRequestsPerSec, sqlCompilationsPerSec, sqlReCompilationsPerSec, pageSplitsPerSec, ..., pageLifeExpectancy, memoryGrantsPending, processesBlocked}, server:{sqlCpuPct, idlePct, avgRunnableTasks, schedulers, currentWorkers, maxWorkers, threadpoolWaiters, grantsWaiting, grantsGranted}, fileIo:[{database, file, type, readMbPerSec, writeMbPerSec, avgReadMs, avgWriteMs}], requests:[{sessionId, status, command, waitType, waitMs, blockingSessionId, elapsedMs, cpuMsInSample, readsInSample, database, login, program, text, planHandle}], " + FindingOutput.RulesShape + "}",
             Examples = ["tsqlinspect tune snapshot", "tsqlinspect tune snapshot --seconds 15 --top 5"],
             Notes =

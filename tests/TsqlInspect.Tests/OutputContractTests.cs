@@ -10,6 +10,57 @@ namespace TsqlInspect.Tests;
 
 public class OutputContractTests
 {
+    [Theory]
+    [InlineData("--unknown-option")]
+    [InlineData("tune")]
+    [InlineData("connect test")]
+    public async Task InvalidArgumentsShareFailureEnvelope(string arguments)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo("dotnet") { RedirectStandardOutput = true, UseShellExecute = false };
+        start.ArgumentList.Add(typeof(CliRunner).Assembly.Location);
+        foreach (var arg in arguments.Split(' ')) start.ArgumentList.Add(arg);
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var output = await process.StandardOutput.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        var json = JsonNode.Parse(output)!;
+        Assert.Equal(1, process.ExitCode);
+        Assert.False(json["ok"]!.GetValue<bool>());
+        Assert.Equal(ErrorCodes.InvalidArgument, json["error"]!["code"]!.GetValue<string>());
+        Assert.False(json["error"]!["retryable"]!.GetValue<bool>());
+        Assert.Equal(Handler.SchemaVersion, json["meta"]!["schemaVersion"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData(18456, false)]
+    [InlineData(-2, true)]
+    [InlineData(10054, true)]
+    public void SqlRetryabilityDependsOnCause(int number, bool expected)
+    {
+        Assert.Equal(expected, Handler.IsRetryableSql(number));
+        Assert.False(Handler.ToError(new CliException(ErrorCodes.ConnectionFailed, "Invalid settings"))["retryable"]!.GetValue<bool>());
+    }
+
+    [Theory]
+    [InlineData("tune query --sql test", false, true, "compile")]
+    [InlineData("tune query --sql test --mode actual", true, true, "execute")]
+    [InlineData("tune lint --file test.sql", false, false, "existingData")]
+    [InlineData("tune lint --object dbo.P", true, true, "metadata")]
+    [InlineData("plan diff --before a --after b", false, false, "existingData")]
+    [InlineData("plan diff --before a --after qs:1", true, true, "existingData")]
+    public void FollowUpMatchesDocumentedExecution(string command, bool usesOverride, bool connects, string mode)
+    {
+        var argv = NextActions.SplitArgs(command);
+        var parsed = CommandTree.Build().Parse(argv.ToArray(), CommandTree.ParserConfig);
+        var help = HelpBuilder.DescribeCommand(parsed.CommandResult.Command);
+        var expected = usesOverride ? help["executionOverride"]! : help;
+        var action = NextActions.FromArgv(argv).ToJson();
+        Assert.Equal(connects, action["requiresConnection"]!.GetValue<bool>());
+        Assert.Equal(mode, action["execution"]!["mode"]!.GetValue<string>());
+        Assert.Equal(mode == "execute", action["execution"]!["executesUserSql"]!.GetValue<bool>());
+        Assert.True(JsonNode.DeepEquals(expected["requiresConnection"], action["requiresConnection"]));
+        Assert.True(JsonNode.DeepEquals(expected["execution"], action["execution"]));
+    }
+
     [Fact]
     public void PlanOutput_Combine_EmitsUnifiedFindingsWithPlanIndexAndEvidenceLevel()
     {

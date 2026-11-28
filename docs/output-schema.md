@@ -269,7 +269,7 @@ SQL Server 起因エラー（`SQL_ERROR`）では `error.sqlErrors[]` に `{numb
 | `FILE_NOT_FOUND` | `1` | `--file` で指定したファイル/ディレクトリが存在しない |
 | `INVALID_PLAN_XML` | `1` | 入力が有効な ShowPlan XML ではない |
 | `NOT_SUPPORTED` | `1` | 対象オブジェクト種別やサーバーバージョンで非対応の操作 |
-| `CONNECTION_FAILED` | `2` | サーバーへの接続・ログイン失敗（`retryable: true`） |
+| `CONNECTION_FAILED` | `2` | サーバーへの接続・ログイン失敗。一時的な通信障害やタイムアウトは `retryable: true`、認証失敗や設定エラーは `false` |
 | `SQL_ERROR` | `3` | SQL Server がエラーを返却（詳細は `error.sqlErrors` を参照） |
 | `QUERY_STORE_OFF` | `3` | 現在データベースでクエリストアが無効 |
 | `NOT_FOUND` | `4` | 指定オブジェクトやルール ID が見つからない（`error.details.candidates` に類似候補） |
