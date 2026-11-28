@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>TsqlInspect</RootNamespace>
+    <AssemblyName>tsqlinspect</AssemblyName>
+    <Version>0.1.0</Version>
+    <Authors>masmgr</Authors>
+    <Copyright>Copyright (c) 2026 masmgr</Copyright>
+    <Description>AI-friendly SQL Server inspection, health check, and tuning CLI (DDL, dependencies, DMVs, Extended Events, Query Store, execution plans) with JSON output.</Description>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/masmgr/TsqlInspect</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/masmgr/TsqlInspect</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageTags>sql-server;tsql;cli;diagnostics;tuning;execution-plan;ai-agent;dotnet-tool</PackageTags>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>tsqlinspect</ToolCommandName>
+    <PackageId>TsqlInspect</PackageId>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="..\..\README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
+    <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.18.1" />
+    <PackageReference Include="System.CommandLine" Version="3.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TsqlInspect.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,15 @@
+bin/
+obj/
+artifacts/
+TestResults/
+*.user
+*.suo
+*.nupkg
+*.snupkg
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.sqlplan
+!tests/TsqlInspect.Tests/Samples/*.sqlplan

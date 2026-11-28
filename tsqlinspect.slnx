@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TsqlInspect/TsqlInspect.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TsqlInspect.Tests/TsqlInspect.Tests.csproj" />
+  </Folder>
+</Solution>
