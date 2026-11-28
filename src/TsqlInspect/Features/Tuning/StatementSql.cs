@@ -43,13 +43,15 @@ internal static class StatementSql
                {Col(cols, "total_spills", "qs.total_spills")} AS total_spills,
                qs.plan_generation_num, qs.creation_time, qs.last_execution_time,
                DATEDIFF(second, qs.creation_time, GETDATE()) AS age_seconds,
-               DB_NAME(st.dbid) AS database_name,
+               DB_NAME(COALESCE(st.dbid, db.database_id)) AS database_name,
                OBJECT_SCHEMA_NAME(st.objectid, st.dbid) + '.' + OBJECT_NAME(st.objectid, st.dbid) AS object_name,
                {SqlText.StatementTextSql("st", "qs")} AS statement_text,
                {(includeGlobalStats ? "qs.total_worker_time * 100.0 / NULLIF(tot.cpu, 0)" : "CAST(NULL AS float)")} AS pct_of_total_cpu,
                {(includeGlobalStats ? "pc.plan_count" : "CAST(NULL AS int)")} AS plan_count
         FROM sys.dm_exec_query_stats qs
         CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
+        OUTER APPLY (SELECT CONVERT(int, value) AS database_id FROM sys.dm_exec_plan_attributes(qs.plan_handle)
+                     WHERE attribute = 'dbid' AND st.dbid IS NULL) db
         {(includeGlobalStats ? """
         CROSS JOIN (SELECT SUM(total_worker_time) AS cpu FROM sys.dm_exec_query_stats) tot
         LEFT JOIN (SELECT query_hash, COUNT(DISTINCT plan_handle) AS plan_count FROM sys.dm_exec_query_stats GROUP BY query_hash) pc

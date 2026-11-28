@@ -155,42 +155,44 @@ public static class PlanCommands
                 ["@object"] = ctx.Get(obj),
                 ["@qh"] = ctx.Get(queryHash),
                 ["@len"] = ctx.Get(textLength),
-                ["@top"] = ctx.MaxRows == 0 ? 100000 : ctx.MaxRows + 1,
             };
             if (p["@qh"] is null) p["@qh"] = System.Data.SqlTypes.SqlBinary.Null;
-            var rs = await s.QueryAsync($"""
-                SELECT TOP (@top)
-                       CONVERT(varchar(130), qs.plan_handle, 1) AS planHandle,
-                       CONVERT(varchar(20), qs.query_hash, 1) AS queryHash,
-                       CONVERT(varchar(20), qs.query_plan_hash, 1) AS queryPlanHash,
-                       qs.statement_start_offset AS statementStartOffset,
-                       qs.statement_end_offset AS statementEndOffset,
-                       qs.execution_count AS executionCount,
-                       qs.total_worker_time / 1000 AS totalCpuMs,
-                       qs.total_worker_time / 1000.0 / qs.execution_count AS avgCpuMs,
-                       qs.total_elapsed_time / 1000 AS totalDurationMs,
-                       qs.total_elapsed_time / 1000.0 / qs.execution_count AS avgDurationMs,
-                       qs.total_logical_reads AS totalLogicalReads,
-                       qs.total_logical_reads / qs.execution_count AS avgLogicalReads,
-                       qs.last_execution_time AS lastExecutionTime,
-                       qs.creation_time AS creationTime,
-                       DB_NAME(st.dbid) AS [database],
-                       OBJECT_SCHEMA_NAME(st.objectid, st.dbid) + '.' + OBJECT_NAME(st.objectid, st.dbid) AS objectName,
-                       {SqlText.StatementTextSql("st", "qs")} AS statementText
-                FROM sys.dm_exec_query_stats qs
-                CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
-                WHERE (@search IS NULL OR st.text LIKE @search)
-                  AND (@object IS NULL OR (st.objectid = OBJECT_ID(@object) AND st.dbid = DB_ID()))
-                  AND (@qh IS NULL OR qs.query_hash = @qh)
-                  AND st.text NOT LIKE '%sys.dm_exec_query_stats qs%'
-                ORDER BY qs.total_worker_time DESC
-                """, p, ct, ctx.RowLimit);
+            if (ctx.RowLimit is { } limit) p["@top"] = (long)limit + 1;
+            var rs = await s.QueryAsync(CachedSql(ctx.RowLimit), p, ct, ctx.RowLimit);
             ctx.RowCount = rs.Rows.Count;
             if (rs.Truncated) ctx.MarkTruncated($"entries limited to --max-rows={ctx.MaxRows}");
             return new JsonObject { ["entries"] = Json.Array(rs.Rows.Select(r => (JsonNode?)ctx.RowToJson(r))) };
         });
         return cmd;
     }
+
+    internal static string CachedSql(int? rowLimit) => $"""
+        SELECT {(rowLimit.HasValue ? "TOP (@top)" : "")}
+               CONVERT(varchar(130), qs.plan_handle, 1) AS planHandle,
+               CONVERT(varchar(20), qs.query_hash, 1) AS queryHash,
+               CONVERT(varchar(20), qs.query_plan_hash, 1) AS queryPlanHash,
+               qs.statement_start_offset AS statementStartOffset,
+               qs.statement_end_offset AS statementEndOffset,
+               qs.execution_count AS executionCount,
+               qs.total_worker_time / 1000 AS totalCpuMs,
+               qs.total_worker_time / 1000.0 / qs.execution_count AS avgCpuMs,
+               qs.total_elapsed_time / 1000 AS totalDurationMs,
+               qs.total_elapsed_time / 1000.0 / qs.execution_count AS avgDurationMs,
+               qs.total_logical_reads AS totalLogicalReads,
+               qs.total_logical_reads / qs.execution_count AS avgLogicalReads,
+               qs.last_execution_time AS lastExecutionTime,
+               qs.creation_time AS creationTime,
+               DB_NAME(st.dbid) AS [database],
+               OBJECT_SCHEMA_NAME(st.objectid, st.dbid) + '.' + OBJECT_NAME(st.objectid, st.dbid) AS objectName,
+               {SqlText.StatementTextSql("st", "qs")} AS statementText
+        FROM sys.dm_exec_query_stats qs
+        CROSS APPLY sys.dm_exec_sql_text(qs.sql_handle) st
+        WHERE (@search IS NULL OR st.text LIKE @search)
+          AND (@object IS NULL OR (st.objectid = OBJECT_ID(@object) AND st.dbid = DB_ID()))
+          AND (@qh IS NULL OR qs.query_hash = @qh)
+          AND st.text NOT LIKE '%sys.dm_exec_query_stats qs%'
+        ORDER BY qs.total_worker_time DESC
+        """;
 
     private static Command CreateGet()
     {

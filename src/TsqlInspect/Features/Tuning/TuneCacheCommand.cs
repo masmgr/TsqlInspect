@@ -11,6 +11,14 @@ namespace TsqlInspect.Features.Tuning;
 /// <summary>`tune cache`: the most expensive statements with warning codes (sp_BlitzCache / sp_QuickieStore).</summary>
 internal static class TuneCacheCommand
 {
+    internal const string CacheFilter = """
+        qs.execution_count >= @min
+        AND (@search IS NULL OR st.text LIKE @search)
+        AND (@object IS NULL OR (st.objectid = OBJECT_ID(@object) AND st.dbid = DB_ID()))
+        AND (@qh IS NULL OR qs.query_hash = @qh)
+        AND (@thisdb = 0 OR COALESCE(st.dbid, db.database_id) = DB_ID())
+        """;
+
     private static readonly Dictionary<string, string> CacheOrder = new()
     {
         ["cpu"] = "qs.total_worker_time",
@@ -122,14 +130,7 @@ internal static class TuneCacheCommand
                 var cols = await StatementSql.QueryStatsColumnsAsync(s, ct);
                 if (sortBy is "memory-grant" or "spills" && !cols.Contains(sortBy == "spills" ? "total_spills" : "max_grant_kb"))
                     throw new CliException(ErrorCodes.NotSupported, $"--sort {sortBy} needs SQL Server 2016 SP2 / 2017 or later (sys.dm_exec_query_stats has no such column here).");
-                var filter = """
-                    qs.execution_count >= @min
-                    AND (@search IS NULL OR st.text LIKE @search)
-                    AND (@object IS NULL OR (st.objectid = OBJECT_ID(@object) AND st.dbid = DB_ID()))
-                    AND (@qh IS NULL OR qs.query_hash = @qh)
-                    AND (@thisdb = 0 OR st.dbid = DB_ID())
-                    """;
-                var rs = await s.QueryAsync(StatementSql.Stats(cols, filter, CacheOrder[sortBy]), new Dictionary<string, object?>
+                var rs = await s.QueryAsync(StatementSql.Stats(cols, CacheFilter, CacheOrder[sortBy]), new Dictionary<string, object?>
                 {
                     ["@top"] = n,
                     ["@len"] = len,

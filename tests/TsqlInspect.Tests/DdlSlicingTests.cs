@@ -6,6 +6,16 @@ namespace TsqlInspect.Tests;
 public class DdlSlicingTests
 {
     [Fact]
+    public void StoredModule_LeadingBlankLinesPreserveFindingLocation()
+    {
+        var definition = "\r\n\r\nCREATE PROCEDURE dbo.P AS\r\n    SELECT 42;\r\n";
+        var ddl = DdlScripter.ScriptModule(definition);
+        Assert.Equal("\n\nCREATE PROCEDURE dbo.P AS", DdlCommands.SliceDdl(ddl, (1, 3), false).Text);
+        Assert.Equal("4:     SELECT 42;", DdlCommands.SliceDdl(ddl, (4, 4), true).Text);
+        Assert.EndsWith("\nGO", ddl);
+    }
+
+    [Fact]
     public void Ddl_ParseLineRange_And_SliceDdl()
     {
         Assert.Equal((10, 40), DdlCommands.ParseLineRange("10-40"));

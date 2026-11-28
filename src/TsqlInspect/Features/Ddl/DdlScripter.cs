@@ -37,7 +37,7 @@ public static class DdlScripter
                     }
                     if (!row.Bool("uses_ansi_nulls")) notes.Add("Created with SET ANSI_NULLS OFF.");
                     if (!row.Bool("uses_quoted_identifier")) notes.Add("Created with SET QUOTED_IDENTIFIER OFF.");
-                    return new DdlResult(definition.Trim() + TableScripter.Go.TrimEnd('\n'), notes);
+                    return new DdlResult(ScriptModule(definition), notes);
                 }
             case "SYNONYM":
                 {
@@ -78,6 +78,8 @@ public static class DdlScripter
                 throw new CliException(ErrorCodes.NotSupported, $"DDL generation is not supported for {obj.TypeDesc} ({obj.FullName}).");
         }
     }
+
+    internal static string ScriptModule(string definition) => definition.TrimEnd() + TableScripter.Go.TrimEnd('\n');
 
     private static async Task<DdlResult> ScriptConstraintAsync(SqlSession s, ResolvedObject obj, List<string> notes, CancellationToken ct)
     {

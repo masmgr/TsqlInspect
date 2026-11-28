@@ -149,15 +149,28 @@ internal static class QueryStoreSql
 
     /// <summary>Parameters: @id, @from, @to. SQL Server 2017+.</summary>
     public const string QueryWaits = """
-        SELECT ws.plan_id, ws.wait_category_desc AS wait_category,
-               SUM(ws.total_query_wait_time_ms) AS total_wait_ms,
-               CAST(AVG(ws.avg_query_wait_time_ms) AS decimal(18,2)) AS avg_wait_ms
-        FROM sys.query_store_wait_stats ws
-        JOIN sys.query_store_runtime_stats_interval i ON i.runtime_stats_interval_id = ws.runtime_stats_interval_id
-        JOIN sys.query_store_plan pl ON pl.plan_id = ws.plan_id
-        WHERE pl.query_id = @id AND i.end_time > @from AND i.start_time < @to
-        GROUP BY ws.plan_id, ws.wait_category_desc
-        ORDER BY total_wait_ms DESC
+        WITH intervals AS (
+            SELECT runtime_stats_interval_id FROM sys.query_store_runtime_stats_interval
+            WHERE end_time > @from AND start_time < @to
+        ), plans AS (
+            SELECT plan_id FROM sys.query_store_plan WHERE query_id = @id
+        ), executions AS (
+            SELECT rs.plan_id, SUM(rs.count_executions) AS execution_count
+            FROM sys.query_store_runtime_stats rs
+            JOIN intervals i ON i.runtime_stats_interval_id = rs.runtime_stats_interval_id
+            JOIN plans p ON p.plan_id = rs.plan_id
+            GROUP BY rs.plan_id
+        ), waits AS (
+            SELECT ws.plan_id, ws.wait_category_desc AS wait_category, SUM(ws.total_query_wait_time_ms) AS total_wait_ms
+            FROM sys.query_store_wait_stats ws
+            JOIN intervals i ON i.runtime_stats_interval_id = ws.runtime_stats_interval_id
+            JOIN plans p ON p.plan_id = ws.plan_id
+            GROUP BY ws.plan_id, ws.wait_category_desc
+        )
+        SELECT w.plan_id, w.wait_category, w.total_wait_ms,
+               CAST(1.0 * w.total_wait_ms / NULLIF(e.execution_count, 0) AS decimal(18,2)) AS avg_wait_ms
+        FROM waits w LEFT JOIN executions e ON e.plan_id = w.plan_id
+        ORDER BY w.total_wait_ms DESC
         """;
 
     /// <summary>Parameters: @recent, @history, @top, @min, @len.</summary>

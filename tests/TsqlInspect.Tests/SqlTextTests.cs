@@ -64,6 +64,19 @@ public class SqlTextTests
     public void SplitBatches_DoesNotSplitOnGoInsideLine() =>
         Assert.Single(SqlText.SplitBatches("select 'GO' as go_col\nfrom t"));
 
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-2")]
+    [InlineData("2147483648")]
+    [InlineData("2 3")]
+    [InlineData("abc")]
+    public void SplitBatches_RejectsInvalidRepeatBeforeReturningBatches(string count)
+    {
+        var ex = Assert.Throws<CliException>(() => SqlText.SplitBatches($"SELECT 1\nGO\nSELECT 2\nGO {count}\nSELECT 3"));
+        Assert.Equal(ErrorCodes.InvalidArgument, ex.Code);
+        Assert.Contains("line 4", ex.Message);
+    }
+
     [Fact]
     public void SplitBatches_DoesNotSplitOnGoInsideMultilineStringOrComment()
     {

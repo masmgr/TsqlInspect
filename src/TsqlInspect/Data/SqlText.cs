@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
+using TsqlInspect.Cli;
 
 namespace TsqlInspect.Data;
 
@@ -63,9 +64,10 @@ public static class SqlText
             while (j < tokens.Count && tokens[j].TokenType != TSqlTokenType.EndOfFile && tokens[j].Line == goLine)
             {
                 var t = tokens[j];
-                if (!seenCount && t.TokenType == TSqlTokenType.Integer && int.TryParse(t.Text, out var n))
+                if (t.TokenType is not (TSqlTokenType.WhiteSpace or TSqlTokenType.SingleLineComment or TSqlTokenType.MultilineComment))
                 {
-                    count = Math.Max(1, n);
+                    if (seenCount || t.TokenType != TSqlTokenType.Integer || !int.TryParse(t.Text, out count) || count < 1)
+                        throw CliException.InvalidArgument($"Invalid GO repeat count on line {goLine}. Use GO or GO followed by a positive integer.");
                     seenCount = true;
                 }
                 if (t.TokenType == TSqlTokenType.WhiteSpace)

@@ -392,7 +392,7 @@ public static class DdlCommands
         {
             for (var line = startLine; line <= endLine; line++)
             {
-                if (sb.Length > 0) sb.Append('\n');
+                if (line > startLine) sb.Append('\n');
                 var (offset, len) = ranges[line - 1];
                 if (lineNumbers) sb.Append(line).Append(": ");
                 sb.Append(ddl, offset, len);

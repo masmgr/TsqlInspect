@@ -7,6 +7,13 @@ namespace TsqlInspect.Tests;
 public class PlanDiffAndSpecTests
 {
     [Fact]
+    public void CachedPlans_OnlyUseSqlTopForBoundedRequests()
+    {
+        Assert.DoesNotContain("TOP", PlanCommands.CachedSql(null), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("TOP (@top)", PlanCommands.CachedSql(1));
+    }
+
+    [Fact]
     public void PlanDiffer_NormalizesNumericEvidence_And_AlignsByQueryHash()
     {
         static JsonObject MakeAnalysis(params (string Hash, double Cost, string Evidence)[] stmts)
