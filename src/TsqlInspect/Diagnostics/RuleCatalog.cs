@@ -6,7 +6,7 @@ namespace TsqlInspect.Diagnostics;
 /// <summary>Every finding rule known to the tool: the health checks plus the tuning rules.</summary>
 public static class RuleCatalog
 {
-    public const string Version = "2026.11.1";
+    public const string Version = "2026.11.2";
 
     private static readonly Lazy<FindingRule[]> AllRules = new(() => [.. HealthChecks.All.Select(c => c.Rule), .. TuneRules.All]);
     private static readonly Lazy<Dictionary<string, FindingRule>> ById = new(() => AllRules.Value.ToDictionary(r => r.Id, StringComparer.OrdinalIgnoreCase));

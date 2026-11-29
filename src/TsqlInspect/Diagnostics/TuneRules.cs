@@ -9,7 +9,7 @@ namespace TsqlInspect.Diagnostics;
 /// </summary>
 public static class TuneRules
 {
-    public static readonly string[] Categories = ["cache", "plan", "index", "statistics", "code", "snapshot", "cpu", "memory", "deadlock"];
+    public static readonly string[] Categories = ["cache", "plan", "index", "statistics", "code", "snapshot", "cpu", "memory", "deadlock", "dependency"];
 
     private const string BlitzCache = "sp_BlitzCache";
     private const string QuickieStore = "sp_QuickieStore";
@@ -21,9 +21,26 @@ public static class TuneRules
 
     private static readonly string[] PlanNext = ["tsqlinspect plan get {planHandle} --no-operators"];
     private static readonly string[] QsPlanNext = ["tsqlinspect querystore query {queryId}"];
+    private const string DependencySource = "sys.dm_sql_referenced_entities";
+    private static readonly string[] DependencyNext = ["tsqlinspect ddl get {object}", "tsqlinspect deps get {object} --direction referenced"];
 
     public static readonly FindingRule[] All =
     [
+        new("deps-broken-reference", "dependency", 30, "SQL Server reported a reference binding error",
+            "Inspect the module definition and correct the failing object or column reference.",
+            "SQL Server could not fully bind the module during dependency inspection.", null, DependencySource, DependencyNext,
+            Verification: "Run deps check again after correcting the reference.",
+            Caveats: "Msg 2020 alone indicates incomplete column dependencies. A temporary table may be supplied by the caller."),
+        new("deps-unresolved-reference", "dependency", 50, "A local reference has no resolved entity",
+            "Check that the intended entity exists and qualify the reference with its schema.",
+            "Deferred name resolution or a changed database schema can leave references unresolved.", null, DependencySource, DependencyNext),
+        new("deps-ambiguous-reference", "dependency", 100, "SQL Server reported an ambiguous reference",
+            "Inspect the expression and clarify the intended function or method.",
+            "Binding can depend on how SQL Server interprets a function or method call.", null, DependencySource, DependencyNext),
+        new("deps-caller-dependent", "dependency", 200, "Reference resolution depends on the caller",
+            "Schema-qualify the call after verifying the intended target.",
+            "An unqualified call can bind using the caller's default schema.", null, DependencySource, DependencyNext),
+
         // ---------------- cache: per-statement runtime statistics ----------------
         new("cache-parameter-sensitive", "cache", 50, "Run time varies widely between executions (parameter sensitivity)",
             "Compare the compiled vs runtime parameter values (`plan actual`); fix with OPTIMIZE FOR / OPTION (RECOMPILE) on that statement, splitting the code path per value range, or a better index that suits all values.",

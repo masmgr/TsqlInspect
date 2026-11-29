@@ -222,6 +222,8 @@ public static class NextActions
             "tune snapshot" => ("capture-live-snapshot", "Capture a live wait/counter delta snapshot.", ["waitCategories", "findings"]),
             "objects describe" => ("describe-object", "Inspect object schema, columns and indexes.", ["columnTypes", "indexes"]),
             "ddl get" => ("inspect-ddl", "Read the object T-SQL definition.", ["definition"]),
+            "deps get" => ("inspect-dependency-graph", "Inspect the object's dependency graph.", ["dependencyGraph"]),
+            "deps check" => ("check-reference-resolution", "Check how SQL Server binds the module's references.", ["referenceFindings"]),
             "xe deadlocks" => ("inspect-deadlocks", "Inspect recent deadlock graphs from system_health.", ["deadlocks"]),
             "sys run" when argv.Count >= 3 && argv[2].Contains("delta", StringComparison.OrdinalIgnoreCase) =>
                 ($"sys-run-{argv[2]}", $"Run DMV delta preset '{argv[2]}'.", ["dmvDelta"]),

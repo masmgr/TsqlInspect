@@ -16,7 +16,7 @@
     "tool": "tsqlinspect",
     "version": "0.1.0",
     "schemaVersion": "3",
-    "rulesVersion": "2026.11.1",
+    "rulesVersion": "2026.11.2",
     "completeness": "complete",
     "server": "localhost",
     "database": "TsqlInspectSample",
@@ -37,7 +37,7 @@
 | `tool` | string | 常時 | `"tsqlinspect"` |
 | `version` | string | 常時 | CLI バージョン（例: `"0.1.0"`） |
 | `schemaVersion` | string | 常時 | 出力契約バージョン（現在は `"3"`） |
-| `rulesVersion` | string | 診断コマンド | 適用されたルールカタログのバージョン（例: `"2026.11.1"`） |
+| `rulesVersion` | string | 診断コマンド | 適用されたルールカタログのバージョン（例: `"2026.11.2"`） |
 | `completeness` | string | `coverage` を返すコマンド | `"complete"`（全ソースが `collected` または `notRequested`）または `"partial"`（一部ソースが未取得・権限不足・無効等） |
 | `server` | string | DB 接続時 | 接続先サーバー名 |
 | `database` | string | DB 接続時 | 接続先データベース名 |
@@ -64,7 +64,7 @@
 
 ## 観測カバレッジ（`coverage`）
 
-`tune proc` と `tune query` では、`data.coverage.<source>` によって「**データが存在しなかった（0 件）**」ことと「**権限不足・機能無効・バージョン非対応で観測できなかった**」ことを明確に区別します。
+`tune proc`、`tune query`、`deps check` などでは、`data.coverage.<source>` によって「**データが存在しなかった（0 件）**」ことと「**権限不足・機能無効・バージョン非対応で観測できなかった**」ことを明確に区別します。
 
 ```json
 "coverage": {
@@ -96,6 +96,14 @@
 | `omitted` | partial | 上限や設定により一部省略 |
 | `error` | partial | 該当ソースの取得中にエラーが発生 |
 
+### `deps check` の観測範囲
+
+`coverage.referencedEntities.rowCount` は検査で保持した参照行数です。`byReason` は理由別の件数を返します。`incompleteBinding` はバインドが不完全でも検査したモジュールの件数です。`catalogVisibilityLimited` はカタログの可視範囲に制限がある場合に 1 になります。検査を省いた対象は `skipped[]` に `object`、判明した `type`、`code`、`reason` を返します。
+
+スキーマ名を省略した呼び出しでは、`sys`、呼び出し元モジュールのスキーマ、`dbo` の範囲で候補を探します。DB レベルの `VIEW DEFINITION` があってもオブジェクト単位で非表示にできるため、候補が見つからない場合に未解決と判定するのは、現在の DB ユーザーが `dbo` の場合に限ります。
+
+`summary.modulesTargeted` は `modulesChecked` と `modulesSkipped` の合計です。`modulesWithFindings` は所見が出たモジュール数です。`--max-rows` は返却する `findings[]` に適用され、`summary` と観測範囲は全件を反映します。
+
 ---
 
 ## 統一所見フォーマット（`findings[]` / `rules{}` / `summary`）
@@ -103,6 +111,7 @@
 以下の診断コマンドはすべて同一の `findings[]` 契約を返します。
 
 - `health check`
+- `deps check`
 - `tune cache` / `tune table` / `tune proc` / `tune query` / `tune lint` / `tune snapshot` / `tune pressure`
 - `plan estimated` / `plan actual` / `plan get` / `plan analyze`
 - `querystore plan`
@@ -235,7 +244,7 @@ sp_Blitz の慣例に従い、数値が小さいほど重要度が高く、`find
     "tool": "tsqlinspect",
     "version": "0.1.0",
     "schemaVersion": "3",
-    "rulesVersion": "2026.11.1",
+    "rulesVersion": "2026.11.2",
     "elapsedMs": 122,
     "rowCount": 2,
     "returnedCount": 2,

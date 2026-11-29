@@ -16,11 +16,12 @@
 | `tune lint` | — | ScriptDom AST によるオフライン静的コード検査（`--object` で DB モジュールにも対応） |
 | `tune snapshot` | sp_BlitzFirst / Glenn Berry | `--seconds` 間の待機・カウンター・ファイル I/O・実行中リクエストを差分計測し、ブロッキング・ポイズン待機・CPU 圧迫・コンパイル過多・I/O 遅延などを所見化 |
 | `tune pressure` | sp_PressureDetector | スケジューラー・ワーカー・THREADPOOL・CPU 履歴、メモリ構成・バッファプール・PLE・メモリグラント・セマフォ・低メモリ通知 |
-| `tune rules` | — | 全 163 診断ルールの辞書（`id`, `priority`, `title`, `why`, `fix`, `threshold`, `verification`, `caveats`, `alternatives`, `source`, `next`）。接続不要 |
+| `deps check` | `sys.dm_sql_referenced_entities` | ビューやプロシージャなどの静的参照を解決し、バインドエラーと確認できた観測範囲を返す |
+| `tune rules` | — | 全 167 診断ルールの辞書（`id`, `priority`, `title`, `why`, `fix`, `threshold`, `verification`, `caveats`, `alternatives`, `source`, `next`）。接続不要 |
 
 ---
 
-## ルールカタログ概要（全 163 ルール / 14 カテゴリ）
+## ルールカタログ概要（全 167 ルール / 15 カテゴリ）
 
 すべての診断ルールは `tsqlinspect tune rules` でオフライン検索できます。
 
@@ -43,12 +44,17 @@ tsqlinspect tune rules --id plan-implicit-conversion --pretty
 | `snapshot` | 6 | ライブ計測中のブロッキング、長時間クエリ、ポイズン待機、I/O スパイク、メンテナンス実行中、コンパイル急増 |
 | `cpu` | 4 | 高 CPU 使用率、Runnable Tasks 蓄積、ワーカー枯渇、`THREADPOOL` 待機 |
 | `memory` | 4 | 低 PLE、メモリグラント待ち、メモリ圧迫通知、`max server memory` 圧迫 |
+| `dependency` | 4 | バインドエラー、未解決のローカル参照、あいまい参照、呼び出し元依存の参照 |
 | `backup` | 3 | フルバックアップ未取得/古い、ログバックアップ未取得/古い、CHECKDB 未実行/古い |
 | `statistics` | 3 | 古い統計（更新閾値超過）、`NORECOMPUTE` 統計、自動統計更新無効 |
 
 ---
 
 ## 実践ワークフロー集
+
+### スキーマ変更後の参照を確認する
+
+`tsqlinspect deps check --schema dbo --type view,procedure` で対象を検査します。`deps-broken-reference` は SQL Server が返したバインドエラーを示します。Msg 2020 単独の場合は列依存関係が不完全なので、受信した未解決参照、所見の `next[]`、`coverage.referencedEntities` を併せて確認します。`deps-caller-dependent` に候補スキーマがある場合は、意図した参照先を確認してからスキーマを明示します。動的 SQL は検査対象外です。
 
 ### 1. 「今まさに遅い」原因を特定する
 

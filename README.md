@@ -9,7 +9,7 @@ SQL Server のメタデータ調査・ヘルスチェック・パフォーマン
 - **メタデータ調査**: オブジェクト構造・DDL 取得（行番号/行範囲指定可）・定義/名前/列の横断検索・依存関係グラフ
 - **DMV / システムビュー**: 厳選プリセット 37 種（WhoIsActive 風・ブロッキングツリー・ロック待ち・インデックス/統計・ストレージ/ログ/バックアップ・待機/CPU/メモリ）＋ 任意の `sys.*` ビュー参照
 - **拡張イベント & リングバッファ**: `ring_buffer` / `event_file` 読み取り、デッドロックグラフ解析・原因分類、`system_health` 要約、リングバッファ XML の JSON 化
-- **ヘルスチェック & チューニング診断**: サーバーに何も作成しない読み取り専用実装。53 項目のヘルスチェックと全 163 診断ルールによる統一所見フォーマット（Schema v3 / `coverage` / 構造化 `next[]` アクション）
+- **ヘルスチェック & チューニング診断**: サーバーに何も作成しない読み取り専用実装。53 項目のヘルスチェックと全 167 診断ルールによる統一所見フォーマット（Schema v3 / `coverage` / 構造化 `next[]` アクション）
 - **クエリストア & 実行計画**: 上位クエリ・劣化検出・強制プラン、推定/実績/キャッシュ/ファイル実行計画の解析と前後比較（`plan diff`）
 - **オフライン静的検査 & アドホック実行**: ScriptDom AST によるオフライン T-SQL Lint（`tune lint`）、ワンショットクエリ診断（`tune query`）、型付きパラメーター対応のアドホック SQL 実行（`query`）
 
@@ -17,9 +17,9 @@ SQL Server のメタデータ調査・ヘルスチェック・パフォーマン
 
 | ドキュメント | 内容 |
 |---|---|
-| [docs/commands.md](docs/commands.md) | 全 40 コマンド・グローバルオプション・認証・型付き `--param`・全 37 DMV プリセットのリファレンス |
+| [docs/commands.md](docs/commands.md) | 全 41 コマンド・グローバルオプション・認証・型付き `--param`・全 37 DMV プリセットのリファレンス |
 | [docs/output-schema.md](docs/output-schema.md) | JSON 出力契約（Schema v3）、`meta` / `coverage`、統一 `findings[]` / `next[]`、エラー・終了コード仕様 |
-| [docs/diagnostics-and-workflows.md](docs/diagnostics-and-workflows.md) | `health` / `tune` の全体像、全 163 ルールのカテゴリ一覧、実践トラブルシューティング・チューニング手順 |
+| [docs/diagnostics-and-workflows.md](docs/diagnostics-and-workflows.md) | `health` / `tune` / `deps check` の全体像、全 167 ルールのカテゴリ一覧、実践トラブルシューティング・チューニング手順 |
 | [AGENTS.md](AGENTS.md) | AI エージェント向けクイックリファレンス（英語） |
 
 ## ビルド / インストール
@@ -179,12 +179,12 @@ tsqlinspect tune proc sales.usp_CustomerReport -S "(localdb)\MSSQLLocalDB" -d Ts
 | `tsqlinspect connect` | `test` | 接続確認・サーバー情報・診断機能チェック |
 | `tsqlinspect objects` | `list`, `describe` | オブジェクト一覧、列・インデックス・FK・制約・トリガー・サイズ詳細 |
 | `tsqlinspect ddl` | `get`, `search` | DDL 取得（行範囲/行番号可）、定義本文・オブジェクト名・列名の横断検索 |
-| `tsqlinspect deps` | `get` | 依存関係グラフ（参照先/参照元、深さ指定、列レベル参照対応） |
+| `tsqlinspect deps` | `get`, `check` | 依存関係グラフと T-SQL モジュールの静的参照解決チェック |
 | `tsqlinspect sys` | `list`, `run`, `views`, `view` | DMV プリセット 37 種の実行、任意 `sys.*` / `INFORMATION_SCHEMA.*` ビュー参照 |
 | `tsqlinspect xe` | `sessions`, `read`, `deadlocks`, `health` | 拡張イベント読み取り、デッドロック解析・所見化、`system_health` 要約 |
 | `tsqlinspect ringbuffer` (`rb`) | `list`, `read` | リングバッファ一覧と XML レコードの JSON 変換 |
 | `tsqlinspect health` | `check`, `list` | 53 項目のヘルスチェック（優先度付き所見と推奨対応） |
-| `tsqlinspect tune` | `cache`, `table`, `proc`, `query`, `lint`, `snapshot`, `pressure`, `rules` | チューニング診断一式と全 163 ルール辞書 |
+| `tsqlinspect tune` | `cache`, `table`, `proc`, `query`, `lint`, `snapshot`, `pressure`, `rules` | チューニング診断一式と全 167 ルール辞書 |
 | `tsqlinspect querystore` (`qs`) | `status`, `top`, `query`, `regressed`, `plan`, `forced` | クエリストアの状態・上位クエリ・劣化検出・強制プラン・プラン解析 |
 | `tsqlinspect plan` | `estimated`, `actual`, `cached`, `get`, `analyze`, `diff` | 実行計画の取得・解析・オフライン `.sqlplan` 解析・前後比較 |
 | `tsqlinspect query` | `query --sql ...` / `--file ...` | 型付き `--param` 対応のアドホック SQL 実行 |

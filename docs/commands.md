@@ -1,6 +1,6 @@
 # コマンドリファレンス
 
-`tsqlinspect` の全 40 コマンド、共通オプション、入力構文、および `sys run` の全 37 DMV プリセットのリファレンスです。
+`tsqlinspect` の全 41 コマンド、共通オプション、入力構文、および `sys run` の全 37 DMV プリセットのリファレンスです。
 
 > [!TIP]
 > 各コマンドの詳細な引数・オプション制約・出力構造・実行例は、CLI 自身の JSON ヘルプでも最新情報を取得できます。
@@ -111,11 +111,14 @@ tsqlinspect plan estimated --sql "SELECT * FROM sales.Orders WHERE CustomerId = 
 | `ddl get` | `tsqlinspect ddl get <names...> [--no-indexes] [--no-foreign-keys] [--no-triggers] [--line-numbers] [--lines <string>]` | オブジェクトの DDL 取得。テーブルはカタログビューから生成、ビュー/プロシージャ/関数/トリガーは格納定義を返す。`--lines 10-40 --line-numbers` で特定行範囲を抽出可能 |
 | `ddl search` | `tsqlinspect ddl search <pattern> [--in <string>] [--regex] [--case-sensitive] [--whole-word] [--type <string[]>] [--schema <string>] [--context <int>] [--max-hits <int>]` | モジュール定義本文（行番号・前後コンテキスト行付き）、オブジェクト名、列名の横断検索 |
 
-### `deps` — 依存関係グラフ
+### `deps` — 依存関係と参照解決
 
 | コマンド | 構文 | 説明 |
 |---|---|---|
 | `deps get` | `tsqlinspect deps get <name> [--direction <string>] [--depth <int>] [--no-columns]` | `sys.sql_expression_dependencies`、FK、トリガー、シノニムに基づく依存関係グラフ。エッジは常に「使う側 (`from`) → 使われる側 (`to`)」向き |
+| `deps check` | `tsqlinspect deps check [<names...>] [--schema <string>] [--type <string[]>] [--name-like <string>] [--include-system] [--no-rules]` | `sys.dm_sql_referenced_entities` による静的参照のバインド検査。破損、未解決、あいまい、呼び出し元依存の参照を所見として返す |
+
+名前を省略すると、接続先 DB で表示可能なユーザー T-SQL モジュールを対象とします。列挙用の 4 オプションは名前と併用できません。`--include-system` で列挙したシステムモジュールは SQL Server の依存関係追跡の対象外なので、スキップ理由を返します。モジュールの検査には `VIEW DEFINITION` 権限が必要です。
 
 ### `sys` — システムカタログビュー / DMV
 
@@ -160,7 +163,7 @@ tsqlinspect plan estimated --sql "SELECT * FROM sales.Orders WHERE CustomerId = 
 | `tune lint` | `tsqlinspect tune lint [--sql <string>] [--file <path>] [--object <string>] [--no-rules]` | ScriptDom AST による T-SQL 静的コード検査（`--sql` / `--file` は完全オフライン、`--object` 指定時のみ DB 接続） |
 | `tune snapshot` | `tsqlinspect tune snapshot [--seconds <int>] [--top <int>] [--text-length <int>] [--no-rules]` | 短時間の差分サンプリング（待機・パフォーマンスカウンター・ファイル I/O・実行中リクエスト）で「今何が遅いか」を所見化 |
 | `tune pressure` | `tsqlinspect tune pressure [--what <string>] [--minutes <int>] [--top <int>] [--text-length <int>] [--no-rules]` | CPU（スケジューラー・ワーカー・THREADPOOL・CPU 履歴）とメモリ（バッファプール・PLE・メモリグラント・セマフォ・低メモリ通知）の圧迫状況を診断 |
-| `tune rules` | `tsqlinspect tune rules [--category <string[]>] [--id <string[]>]` | 全 163 診断ルール（health + tune）の辞書を参照（接続不要） |
+| `tune rules` | `tsqlinspect tune rules [--category <string[]>] [--id <string[]>]` | 全 167 診断ルールの辞書を参照（接続不要） |
 
 ### `querystore`（別名 `qs`）— クエリストア
 

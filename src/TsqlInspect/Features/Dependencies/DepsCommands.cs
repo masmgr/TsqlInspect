@@ -11,9 +11,10 @@ public static class DepsCommands
 {
     public static Command Create()
     {
-        var group = new Command("deps", "Object dependencies (what an object uses / what uses it).")
+        var group = new Command("deps", "Explore object dependencies and check reference resolution.")
         {
-            CreateGet()
+            CreateGet(),
+            DepsCheckCommand.Create(),
         };
         return group;
     }

@@ -19,7 +19,7 @@
 
 ## Findings (health / tune / plan / xe deadlocks)
 
-Every diagnostic command (`health check`, `tune *`, `plan estimated|actual|get|analyze`, `querystore plan`, `xe deadlocks`) returns `findings[]` in one unified shape, sorted by priority (1-49 high, 50-99 medium, 100-199 low, 200+ info):
+Every diagnostic command (`health check`, `deps check`, `tune *`, `plan estimated|actual|get|analyze`, `querystore plan`, `xe deadlocks`) returns `findings[]` in one unified shape, sorted by priority (1-49 high, 50-99 medium, 100-199 low, 200+ info):
 
 ```
 {id, priority, severity, category, target{database, object, index, statistic, line, statementId, statementKey, rank, planIndex, nodeId, queryId, planHandle, sessionId, ...},
@@ -39,6 +39,7 @@ Every diagnostic command (`health check`, `tune *`, `plan estimated|actual|get|a
 | Goal | Commands |
 |---|---|
 | Understand a table | `objects describe dbo.T [dbo.T2 ...]` → `deps get dbo.T --direction referencing --depth 2` |
+| Check reference resolution after a schema change | `deps check dbo.usp_X dbo.vw_Y` or `deps check --schema dbo --type procedure,view` → review `findings[]`, `skipped[]`, and `coverage.referencedEntities` |
 | Get DDL (or specific lines) | `ddl get dbo.T dbo.usp_X` (`--lines 10-40 --line-numbers` for `target.line`) |
 | Lint SQL offline / module | `tune lint --file query.sql` / `tune lint --sql "..."` / `tune lint --object dbo.usp_X` |
 | One-shot ad-hoc query diagnosis | `tune query --sql "..." --param id:int=42` (`--mode actual` for runtime metrics) |

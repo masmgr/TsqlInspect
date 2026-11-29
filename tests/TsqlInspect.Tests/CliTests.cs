@@ -249,7 +249,7 @@ public class CliTests
 
         var full = HelpBuilder.Full(Root, [], all: true);
         var fullText = Json.Serialize(full, pretty: false);
-        Assert.True(fullText.Length < 85_000, $"Full help is unexpectedly large: {fullText.Length} chars");
+        Assert.True(fullText.Length < 86_000, $"Full help is unexpectedly large: {fullText.Length} chars");
         Assert.NotNull(full["conventions"]!["shapes"]!["$PlanAnalysis"]);
 
         var encrypt = full["globalOptions"]!.AsArray().Single(o => o!["name"]!.GetValue<string>() == "--encrypt")!;

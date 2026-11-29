@@ -1,9 +1,11 @@
+using System.CommandLine;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.SqlClient;
 using TsqlInspect.Cli;
 using TsqlInspect.Data;
+using TsqlInspect.Features.Dependencies;
 using TsqlInspect.Features.Ddl;
 using TsqlInspect.Features.Health;
 using TsqlInspect.Features.Plans;
@@ -262,6 +264,208 @@ public class SqlDiagnosticsDatabaseTests
         var unresolved = await RunCliAsync("tune", "query", "--sql", $"SELECT COUNT(*) FROM {otherDb}.sys.objects");
         Assert.Equal("partial", unresolved["meta"]!["completeness"]!.GetValue<string>());
         Assert.Equal("omitted", unresolved["data"]!["coverage"]!["tables"]!["status"]!.GetValue<string>());
+    }
+
+    [DatabaseFact]
+    public async Task DepsCheckContinuesAfterBrokenAndEncryptedModules()
+    {
+        await using var session = await OpenSessionAsync();
+        var prefix = "DepsCheck_" + Guid.NewGuid().ToString("N") + "_";
+        var table = $"dbo.{prefix}Table";
+        var broken = $"dbo.{prefix}Broken";
+        var healthy = $"dbo.{prefix}Healthy";
+        var missing = $"dbo.{prefix}Missing";
+        var caller = $"dbo.{prefix}Caller";
+        var callee = $"dbo.{prefix}Callee";
+        var encrypted = $"dbo.{prefix}Encrypted";
+        try
+        {
+            await session.ExecuteAsync($"CREATE TABLE {table} (keepColumn int, removedColumn int)", CancellationToken.None);
+            await session.ExecuteAsync($"CREATE VIEW {broken} AS SELECT removedColumn FROM {table}", CancellationToken.None);
+            await session.ExecuteAsync($"CREATE VIEW {healthy} AS SELECT keepColumn FROM {table}", CancellationToken.None);
+            await session.ExecuteAsync($"ALTER TABLE {table} DROP COLUMN removedColumn", CancellationToken.None);
+            await session.ExecuteAsync($"CREATE PROCEDURE {missing} AS SELECT missingColumn FROM dbo.{prefix}Absent", CancellationToken.None);
+            await session.ExecuteAsync($"CREATE PROCEDURE {callee} AS SELECT 42", CancellationToken.None);
+            await session.ExecuteAsync($"CREATE PROCEDURE {caller} AS EXEC {prefix}Callee", CancellationToken.None);
+            await session.ExecuteAsync($"CREATE PROCEDURE {encrypted} WITH ENCRYPTION AS SELECT 42", CancellationToken.None);
+
+            var response = await RunCliAsync("deps", "check", broken, missing, encrypted, caller, healthy, healthy, table, $"dbo.{prefix}Absent");
+            var data = response["data"]!;
+            Assert.Equal("partial", response["meta"]!["completeness"]!.GetValue<string>());
+            Assert.Equal(7, data["summary"]!["modulesTargeted"]!.GetValue<int>());
+            Assert.Equal(4, data["summary"]!["modulesChecked"]!.GetValue<int>());
+            Assert.Equal(3, data["summary"]!["modulesWithFindings"]!.GetValue<int>());
+            Assert.Collection(data["skipped"]!.AsArray(),
+                skip => Assert.Equal("NOT_SUPPORTED", skip!["code"]!.GetValue<string>()),
+                skip => Assert.Equal("NOT_FOUND", skip!["code"]!.GetValue<string>()),
+                skip => Assert.Equal("encrypted", skip!["code"]!.GetValue<string>()));
+            var findings = data["findings"]!.AsArray();
+            Assert.Contains(findings, f => f!["id"]!.GetValue<string>() == "deps-broken-reference"
+                && f["target"]!["object"]!.GetValue<string>() == $"[dbo].[{prefix}Broken]");
+            Assert.Contains(findings, f => f!["facts"]!["referencedEntity"]?.GetValue<string>() == prefix + "Absent"
+                && f["id"]!.GetValue<string>() == "deps-unresolved-reference");
+            Assert.Contains(findings, f => f!["id"]!.GetValue<string>() == "deps-caller-dependent"
+                && f["facts"]!["candidateSchemas"]?[0]?.GetValue<string>() == "dbo");
+
+            var filtered = await RunCliAsync("deps", "check", "--schema", "dbo", "--type", "view", "--name-like", prefix + "Healthy");
+            Assert.Equal(1, filtered["data"]!["summary"]!["modulesChecked"]!.GetValue<int>());
+            Assert.Empty(filtered["data"]!["findings"]!.AsArray());
+        }
+        finally
+        {
+            await session.ExecuteAsync($"DROP VIEW IF EXISTS {healthy}, {broken}", CancellationToken.None);
+            await session.ExecuteAsync($"DROP PROCEDURE IF EXISTS {caller}, {callee}, {missing}, {encrypted}", CancellationToken.None);
+            await session.ExecuteAsync($"DROP TABLE IF EXISTS {table}", CancellationToken.None);
+        }
+    }
+
+    [DatabaseFact]
+    public async Task DepsCheckUsesCatalogCollationForUnqualifiedCalls()
+    {
+        await using var session = await OpenSessionAsync();
+        var prefix = "DepsCollation_" + Guid.NewGuid().ToString("N") + "_";
+        var call = prefix + "callee";
+        var callee = $"dbo.{prefix}Callee";
+        var caller = $"dbo.{prefix}Caller";
+        try
+        {
+            await session.ExecuteAsync($"CREATE PROCEDURE {callee} AS THROW 51000, 'Unexpected execution', 1", CancellationToken.None);
+            await session.ExecuteAsync($"CREATE PROCEDURE {caller} AS EXEC {call}; EXEC sp_executesql N'SELECT 1'", CancellationToken.None);
+            var matchingName = await session.ScalarAsync("""
+                SELECT name FROM sys.all_objects
+                WHERE object_id = OBJECT_ID(@callee) AND name = @call
+                """, new Dictionary<string, object?> { ["@callee"] = callee, ["@call"] = call }, CancellationToken.None);
+            var response = await RunCliAsync("deps", "check", caller);
+            var findings = response["data"]!["findings"]!.AsArray();
+            var callFinding = Assert.Single(findings, f => f!["facts"]!["referencedEntity"]?.GetValue<string>() == call);
+            Assert.Equal(matchingName is null ? "deps-unresolved-reference" : "deps-caller-dependent",
+                callFinding!["id"]!.GetValue<string>());
+            Assert.DoesNotContain(findings, f => f!["facts"]!["referencedEntity"]?.GetValue<string>() == "sp_executesql");
+        }
+        finally
+        {
+            await session.ExecuteAsync($"DROP PROCEDURE IF EXISTS {caller}, {callee}", CancellationToken.None);
+        }
+    }
+
+    [DatabaseFact]
+    public async Task DepsCheckReportsBothViewColumnCountErrorsAndContinues()
+    {
+        await using var session = await OpenSessionAsync();
+        var ct = CancellationToken.None;
+        var prefix = "DepsColumns_" + Guid.NewGuid().ToString("N") + "_";
+        var growTable = $"dbo.{prefix}Grow";
+        var shrinkTable = $"dbo.{prefix}Shrink";
+        var tooMany = $"dbo.{prefix}TooMany";
+        var tooFew = $"dbo.{prefix}TooFew";
+        var healthy = $"dbo.{prefix}Healthy";
+        try
+        {
+            await session.ExecuteAsync($"CREATE TABLE {growTable} (a int); CREATE TABLE {shrinkTable} (a int, b int)", ct);
+            await session.ExecuteAsync($"CREATE VIEW {tooMany} (a) AS SELECT * FROM {growTable}", ct);
+            await session.ExecuteAsync($"CREATE VIEW {tooFew} (a,b) AS SELECT * FROM {shrinkTable}", ct);
+            await session.ExecuteAsync($"CREATE VIEW {healthy} AS SELECT a FROM {growTable}", ct);
+            await session.ExecuteAsync($"ALTER TABLE {growTable} ADD b int; ALTER TABLE {shrinkTable} DROP COLUMN b", ct);
+
+            var response = await RunCliAsync("deps", "check", tooMany, tooFew, healthy);
+            var data = response["data"]!;
+            Assert.Equal("partial", response["meta"]!["completeness"]!.GetValue<string>());
+            Assert.Equal(3, data["summary"]!["modulesChecked"]!.GetValue<int>());
+            Assert.Equal(2, data["summary"]!["modulesWithFindings"]!.GetValue<int>());
+            Assert.Empty(data["skipped"]!.AsArray());
+            var findings = data["findings"]!.AsArray();
+            Assert.Contains(findings, f => f!["id"]!.GetValue<string>() == "deps-broken-reference"
+                && f["facts"]!["sqlErrorNumbers"]!.AsArray().Any(n => n!.GetValue<int>() == 8158));
+            Assert.Contains(findings, f => f!["id"]!.GetValue<string>() == "deps-broken-reference"
+                && f["facts"]!["sqlErrorNumbers"]!.AsArray().Any(n => n!.GetValue<int>() == 8159));
+        }
+        finally
+        {
+            await session.ExecuteAsync($"DROP VIEW IF EXISTS {tooMany}, {tooFew}, {healthy}", ct);
+            await session.ExecuteAsync($"DROP TABLE IF EXISTS {growTable}, {shrinkTable}", ct);
+        }
+    }
+
+    [DatabaseFact]
+    public async Task DepsCheckScopesAndCachesCandidatesByCallingModuleSchema()
+    {
+        await using var session = await OpenSessionAsync();
+        var ct = CancellationToken.None;
+        var schema = "DepsScope_" + Guid.NewGuid().ToString("N");
+        var callee = schema + "_Callee";
+        var caller = schema + "_Caller";
+        try
+        {
+            await session.ExecuteAsync($"CREATE SCHEMA {schema} AUTHORIZATION dbo", ct);
+            await session.ExecuteAsync($"CREATE PROCEDURE {schema}.{callee} AS SELECT 42", ct);
+            await session.ExecuteAsync($"CREATE PROCEDURE dbo.{caller} AS EXEC {callee}", ct);
+            await session.ExecuteAsync($"CREATE PROCEDURE {schema}.{caller} AS EXEC {callee}", ct);
+
+            var response = await RunCliAsync("deps", "check", $"dbo.{caller}", $"{schema}.{caller}");
+            var findings = response["data"]!["findings"]!.AsArray();
+            var unreachable = Assert.Single(findings, f => f!["target"]!["object"]!.GetValue<string>() == $"[dbo].[{caller}]");
+            Assert.Equal("deps-unresolved-reference", unreachable!["id"]!.GetValue<string>());
+            Assert.Null(unreachable["facts"]!["candidateSchemas"]);
+            var reachable = Assert.Single(findings, f => f!["target"]!["object"]!.GetValue<string>() == $"[{schema}].[{caller}]");
+            Assert.Equal("deps-caller-dependent", reachable!["id"]!.GetValue<string>());
+            Assert.Equal(schema, Assert.Single(reachable["facts"]!["candidateSchemas"]!.AsArray())!.GetValue<string>());
+        }
+        finally
+        {
+            await session.ExecuteAsync($"DROP PROCEDURE IF EXISTS dbo.{caller}, {schema}.{caller}, {schema}.{callee}; DROP SCHEMA IF EXISTS {schema}", ct);
+        }
+    }
+
+    [DatabaseFact]
+    public async Task DepsCheckKeepsHiddenCandidateUnverifiedDespiteDatabaseViewDefinition()
+    {
+        await using var session = await OpenSessionAsync();
+        var ct = CancellationToken.None;
+        var user = "DepsReader_" + Guid.NewGuid().ToString("N");
+        var callee = user + "_Callee";
+        var caller = $"dbo.{user}_Caller";
+        await session.ExecuteAsync("BEGIN TRANSACTION", ct);
+        try
+        {
+            await session.ExecuteAsync($"CREATE PROCEDURE dbo.{callee} AS SELECT 42", ct);
+            await session.ExecuteAsync($"CREATE PROCEDURE {caller} AS EXEC {callee}", ct);
+            await session.ExecuteAsync($"""
+                CREATE USER {user} WITHOUT LOGIN;
+                GRANT VIEW DEFINITION TO {user};
+                DENY VIEW DEFINITION ON OBJECT::dbo.{callee} TO {user};
+                GRANT EXECUTE ON OBJECT::{caller} TO {user};
+                EXECUTE AS USER = '{user}';
+                """, ct);
+            try
+            {
+                var visibility = await session.FirstRowAsync("""
+                    SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') AS db_view,
+                           OBJECT_ID(@callee) AS visible_callee
+                    """, new Dictionary<string, object?> { ["@callee"] = $"dbo.{callee}" }, ct);
+                Assert.Equal(1, visibility!.Int("db_view"));
+                Assert.Null(visibility.Get("visible_callee"));
+                Assert.Equal(42, await session.ScalarAsync($"EXEC {caller}", null, ct));
+
+                var queries = await ReferenceCheckQueries.CreateAsync(session, ct);
+                var resolved = await ObjectResolver.ResolveAsync(session, caller, ct);
+                var module = await queries.FindAsync(resolved, ct);
+                var result = new ReferenceCheckResult(session.Database);
+                await DepsCheckCommand.InspectAsync(queries, module!, result, ct);
+                var parsed = CommandTree.Build().Parse("deps check");
+                var noRules = parsed.CommandResult.Command.Options.OfType<Option<bool>>().Single(o => o.Name == "--no-rules");
+                var context = new CommandContext(parsed, "deps check");
+                var response = Handler.Success(context, result.ToJson(context, noRules));
+
+                var finding = Assert.Single(response["data"]!["findings"]!.AsArray());
+                Assert.Equal("deps-caller-dependent", finding!["id"]!.GetValue<string>());
+                Assert.Equal("unverified", finding["causalStatus"]!.GetValue<string>());
+                Assert.Null(finding["facts"]!["candidateSchemas"]);
+                Assert.Equal("partial", response["meta"]!["completeness"]!.GetValue<string>());
+                Assert.Equal(1, response["data"]!["coverage"]!["referencedEntities"]!["byReason"]!["catalogVisibilityLimited"]!.GetValue<int>());
+            }
+            finally { await session.ExecuteAsync("REVERT", ct); }
+        }
+        finally { await session.ExecuteAsync("ROLLBACK TRANSACTION", ct); }
     }
 
     private sealed class DatabaseFactAttribute : FactAttribute
