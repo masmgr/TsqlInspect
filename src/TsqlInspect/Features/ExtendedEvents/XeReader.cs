@@ -76,6 +76,14 @@ public static class XeReader
     public static async Task<XeReadResult> ReadAsync(SqlSession s, XeSessionInfo session, string target, string? file, XeFilter filter, int top,
         bool dbScoped, CancellationToken ct)
     {
+        var (source, pattern) = SelectTarget(session, target, file);
+        return source == "ring_buffer"
+            ? await ReadRingBufferAsync(s, session, filter, top, dbScoped, ct)
+            : await ReadFileAsync(s, pattern!, filter, top, ct);
+    }
+
+    internal static (string Source, string? Pattern) SelectTarget(XeSessionInfo session, string target, string? file)
+    {
         var hasRing = session.IsRunning && session.Targets.Any(t => t.Name == "ring_buffer");
         var fileTarget = session.Targets.FirstOrDefault(t => t.Name == "event_file");
         var chosen = target switch
@@ -91,14 +99,14 @@ public static class XeReader
                     throw new CliException(ErrorCodes.NotSupported, $"Session '{session.Name}' has no running ring_buffer target.",
                         session.IsRunning ? "Use --target event_file." : "The session is stopped: ring_buffer data exists only while it runs. Use --target event_file if it has one.");
                 }
-                return await ReadRingBufferAsync(s, session, filter, top, dbScoped, ct);
+                return ("ring_buffer", null);
             case "event_file":
                 var pattern = file ?? (fileTarget?.CurrentFile ?? fileTarget?.ConfiguredFile) switch
                 {
                     { } f => XeEventParser.FilePattern(f),
                     null => throw new CliException(ErrorCodes.NotSupported, $"Session '{session.Name}' has no event_file target.", "Use --target ring_buffer, or pass --file <path*.xel>."),
                 };
-                return await ReadFileAsync(s, pattern, filter, top, ct);
+                return ("event_file", pattern);
             default:
                 throw new CliException(ErrorCodes.NotSupported, $"Session '{session.Name}' has no readable target (ring_buffer or event_file).",
                     $"Targets: {string.Join(", ", session.Targets.Select(t => t.Name))}.");

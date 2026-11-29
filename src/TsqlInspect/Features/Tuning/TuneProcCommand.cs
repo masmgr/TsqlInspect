@@ -233,7 +233,7 @@ internal static class TuneProcCommand
         return stats;
     }
 
-    private static async Task<List<Row>> LoadQueryStoreStatementsAsync(
+    internal static async Task<List<Row>> LoadQueryStoreStatementsAsync(
         SqlSession s,
         CommandContext ctx,
         int objectId,
@@ -246,13 +246,14 @@ internal static class TuneProcCommand
             ctx.Coverage.Unavailable("queryStore", CoverageStatus.Unsupported, "REQUIRES_SQL_SERVER_2016");
             return [];
         }
-        if (!await QueryStoreGuard.IsEnabledAsync(s, ct))
-        {
-            ctx.Coverage.Unavailable("queryStore", CoverageStatus.Disabled, "QUERY_STORE_DISABLED");
-            return [];
-        }
         try
         {
+            if (!await QueryStoreGuard.IsEnabledAsync(s, ct))
+            {
+                ctx.Coverage.Unavailable("queryStore", CoverageStatus.Disabled, "QUERY_STORE_DISABLED");
+                return [];
+            }
+
             var rows = await s.RowsAsync(QueryStoreSql, new Dictionary<string, object?>
             {
                 ["@id"] = objectId,

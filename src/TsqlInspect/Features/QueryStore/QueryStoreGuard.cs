@@ -36,14 +36,7 @@ internal static class QueryStoreGuard
     /// <summary>Returns true when Query Store is available and active (READ_WRITE or READ_ONLY) in the current database.</summary>
     public static async Task<bool> IsEnabledAsync(SqlSession s, CancellationToken ct)
     {
-        try
-        {
-            var state = await s.ScalarAsync("SELECT actual_state_desc FROM sys.database_query_store_options", null, ct) as string;
-            return state is not (null or "OFF" or "ERROR");
-        }
-        catch (SqlException)
-        {
-            return false;
-        }
+        var state = await s.ScalarAsync("SELECT actual_state_desc FROM sys.database_query_store_options", null, ct) as string;
+        return state is not (null or "OFF" or "ERROR");
     }
 }

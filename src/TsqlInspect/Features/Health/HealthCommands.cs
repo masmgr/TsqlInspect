@@ -116,52 +116,58 @@ public static class HealthCommands
             var limit = Math.Max(0, ctx.Get(perCheck));
 
             await using var s = await ctx.OpenAsync(ct);
-            var findings = new List<Finding>();
-            var skipped = new JsonArray();
-            var withFindings = 0;
-            foreach (var c in checks)
-            {
-                if (c.MinMajorVersion > 0 && s.MajorVersion > 0 && s.MajorVersion < c.MinMajorVersion)
-                {
-                    skipped.Add(new JsonObject { ["id"] = c.Id, ["reason"] = $"Requires {MajorVersionName(c.MinMajorVersion)} or later." });
-                    continue;
-                }
-                Data.ResultSet rs;
-                try
-                {
-                    rs = await s.QueryAsync(c.Sql, null, ct, limit == 0 ? null : limit);
-                }
-                catch (SqlException ex)
-                {
-                    skipped.Add(new JsonObject { ["id"] = c.Id, ["reason"] = ex.Message, ["sqlError"] = ex.Number });
-                    continue;
-                }
-                if (rs.TotalRows > 0) withFindings++;
-                if (rs.Truncated) ctx.MarkTruncated($"{c.Id}: returned {rs.Rows.Count} of {rs.TotalRows} findings (use --max-per-check)");
-                foreach (var row in rs.Rows) findings.Add(ToFinding(c, row));
-            }
-
-            ctx.RowCount = findings.Count;
-            var counts = FindingOutput.Summary(findings);
-            var result = new JsonObject
-            {
-                ["summary"] = new JsonObject
-                {
-                    ["findings"] = findings.Count,
-                    ["bySeverity"] = counts["bySeverity"]!.DeepClone(),
-                    ["byId"] = counts["byId"]!.DeepClone(),
-                    ["checksRun"] = checks.Count - skipped.Count,
-                    ["checksWithFindings"] = withFindings,
-                    ["skipped"] = skipped.Count,
-                    ["database"] = s.Database,
-                },
-                ["findings"] = FindingOutput.Array(ctx, findings),
-                ["skipped"] = skipped,
-            };
-            FindingOutput.AddRules(ctx, noRules, result, findings);
-            return result;
+            return await RunChecksAsync(ctx, s, checks, limit, noRules, ct);
         });
         return cmd;
+    }
+
+    internal static async Task<JsonObject> RunChecksAsync(CommandContext ctx, Data.SqlSession s,
+        IReadOnlyList<HealthCheck> checks, int limit, Option<bool> noRules, CancellationToken ct)
+    {
+        var findings = new List<Finding>();
+        var skipped = new JsonArray();
+        var withFindings = 0;
+        foreach (var c in checks)
+        {
+            if (c.MinMajorVersion > 0 && s.MajorVersion > 0 && s.MajorVersion < c.MinMajorVersion)
+            {
+                skipped.Add(new JsonObject { ["id"] = c.Id, ["reason"] = $"Requires {MajorVersionName(c.MinMajorVersion)} or later." });
+                continue;
+            }
+            Data.ResultSet rs;
+            try
+            {
+                rs = await s.QueryAsync(c.Sql, null, ct, limit == 0 ? null : limit);
+            }
+            catch (SqlException ex)
+            {
+                skipped.Add(new JsonObject { ["id"] = c.Id, ["reason"] = ex.Message, ["sqlError"] = ex.Number });
+                continue;
+            }
+            if (rs.TotalRows > 0) withFindings++;
+            if (rs.Truncated) ctx.MarkTruncated($"{c.Id}: returned {rs.Rows.Count} of {rs.TotalRows} findings (use --max-per-check)");
+            foreach (var row in rs.Rows) findings.Add(ToFinding(c, row));
+        }
+
+        ctx.RowCount = findings.Count;
+        var counts = FindingOutput.Summary(findings);
+        var result = new JsonObject
+        {
+            ["summary"] = new JsonObject
+            {
+                ["findings"] = findings.Count,
+                ["bySeverity"] = counts["bySeverity"]!.DeepClone(),
+                ["byId"] = counts["byId"]!.DeepClone(),
+                ["checksRun"] = checks.Count - skipped.Count,
+                ["checksWithFindings"] = withFindings,
+                ["skipped"] = skipped.Count,
+                ["database"] = s.Database,
+            },
+            ["findings"] = FindingOutput.Array(ctx, findings),
+            ["skipped"] = skipped,
+        };
+        FindingOutput.AddRules(ctx, noRules, result, findings);
+        return result;
     }
 
     /// <summary>Converts a check row: database_name/object_name -> target, details -> evidence, other columns -> metrics (numbers) or facts.</summary>

@@ -1,7 +1,10 @@
 using Microsoft.Data.SqlClient;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using TsqlInspect.Cli;
 using TsqlInspect.Data;
+using TsqlInspect.Features.Ddl;
+using TsqlInspect.Features.Health;
 using TsqlInspect.Features.Plans;
 using TsqlInspect.Features.QueryStore;
 using TsqlInspect.Features.Tuning;
@@ -67,6 +70,168 @@ public class SqlDiagnosticsDatabaseTests
         Assert.True(JsonNode.DeepEquals(Assert.Single(single["data"]!["objects"]!.AsArray()), many["data"]!["objects"]![0]));
         Assert.Equal("NOT_FOUND", single["data"]!["objects"]![0]!["error"]!["code"]!.GetValue<string>());
         Assert.True(many["data"]!["objects"]![1]!["ok"]!.GetValue<bool>());
+        var success = await RunCliAsync("objects", "describe", "sys.objects");
+        var item = Assert.Single(success["data"]!["objects"]!.AsArray());
+        Assert.True(item!["ok"]!.GetValue<bool>());
+        Assert.Equal("sys.objects", item["object"]!["fullName"]!.GetValue<string>());
+    }
+
+    [DatabaseFact]
+    public async Task QueryPreservesDuplicateAndUnnamedColumns()
+    {
+        var response = await RunCliAsync("query", "--sql", "SELECT 1 AS x, 2 AS X, 3 AS x_2, 4");
+        var set = response["data"]!["batches"]![0]!["resultSets"]![0]!;
+        string[] names = ["x", "X_2", "x_2_2", "column4"];
+        Assert.Equal(names, set["columns"]!.AsArray().Select(c => c!["name"]!.GetValue<string>()));
+        var row = Assert.Single(set["rows"]!.AsArray())!.AsObject();
+        Assert.Equal(4, row.Count);
+        Assert.Equal(new[] { 1, 2, 3, 4 }, names.Select(n => row[n]!.GetValue<int>()));
+    }
+
+    [DatabaseFact]
+    public async Task QueryPreservesFractionalDecimalAndExplicitNull()
+    {
+        const string number = "-12345678901234567890.123456789012345678";
+        var response = await RunCliAsync("query", "--sql",
+            $"SELECT CAST('{number}' AS decimal(38,18)) AS v, CAST(NULL AS decimal(38,18)) AS missing");
+        var row = Assert.Single(response["data"]!["batches"]![0]!["resultSets"]![0]!["rows"]!.AsArray())!.AsObject();
+        Assert.Equal(JsonValueKind.Number, row["v"]!.GetValueKind());
+        Assert.Equal(number, row["v"]!.ToJsonString());
+        Assert.True(row.ContainsKey("missing"));
+        Assert.Null(row["missing"]);
+    }
+
+    [DatabaseFact]
+    public async Task QueryAggregatesAllSetsAcrossBatchesIncludingEmptySets()
+    {
+        var response = await RunCliAsync("query", "--max-rows", "2", "--sql",
+            "SELECT n FROM (VALUES (1),(2),(3)) t(n); SELECT 1 AS n WHERE 1=0;\nGO\nSELECT 1 AS n");
+        var batches = response["data"]!["batches"]!.AsArray();
+        Assert.Equal(new[] { 2, 1 }, batches.Select(b => b!["resultSets"]!.AsArray().Count));
+        var sets = batches.SelectMany(b => b!["resultSets"]!.AsArray()).ToArray();
+        Assert.Equal(new[] { 2, 0, 1 }, sets.Select(s => s!["rows"]!.AsArray().Count));
+        Assert.Equal(new[] { 3, 0, 1 }, sets.Select(s => s!["totalCount"]!.GetValue<int>()));
+        Assert.Equal(new[] { true, false, false }, sets.Select(s => s!["truncated"]!.GetValue<bool>()));
+        foreach (var field in new[] { "returnedCount", "rowCount" })
+        {
+            Assert.Equal(new[] { 2, 0, 1 }, sets.Select(s => s![field]!.GetValue<int>()));
+            Assert.Equal(3, response["meta"]![field]!.GetValue<int>());
+        }
+        Assert.Equal(4, response["meta"]!["totalCount"]!.GetValue<int>());
+    }
+
+    [DatabaseFact]
+    public async Task LimitedSystemViewOmitsUnknownTotal()
+    {
+        var response = await RunCliAsync("sys", "view", "sys.all_objects", "--max-rows", "1");
+        Assert.Single(response["data"]!["rows"]!.AsArray());
+        var meta = response["meta"]!.AsObject();
+        Assert.True(meta["truncated"]!.GetValue<bool>());
+        Assert.Equal(1, meta["returnedCount"]!.GetValue<int>());
+        Assert.False(meta.ContainsKey("totalCount"));
+    }
+
+    [DatabaseFact]
+    public async Task DdlScriptsCatalogObjectsWithTheirOriginalDefinitions()
+    {
+        await using var session = await OpenSessionAsync();
+        var schema = $"ddl_{Guid.NewGuid():N}";
+        var ct = CancellationToken.None;
+        await session.ExecuteAsync("BEGIN TRANSACTION", ct);
+        try
+        {
+            await session.ExecuteAsync($"CREATE SCHEMA [{schema}]", ct);
+            await session.ExecuteAsync($"""
+                CREATE TABLE [{schema}].Parent (id int PRIMARY KEY);
+                CREATE TABLE [{schema}].Child (parent_id int CONSTRAINT fk_child REFERENCES [{schema}].Parent(id));
+                CREATE SYNONYM [{schema}].Alias FOR [{schema}].Parent;
+                CREATE SEQUENCE [{schema}].Seq AS bigint START WITH 13 INCREMENT BY 7;
+                """, ct);
+            await session.ExecuteAsync($"CREATE TYPE [{schema}].Items AS TABLE (amount decimal(19,4) NOT NULL)", ct);
+
+            async Task<string> Script(string name)
+            {
+                var obj = await ObjectResolver.ResolveAsync(session, $"{schema}.{name}", ct);
+                return (await DdlScripter.ScriptAsync(session, obj, new ScriptOptions(), ct)).Ddl!;
+            }
+            Assert.Equal($"CREATE SYNONYM [{schema}].[Alias] FOR [{schema}].[Parent];", await Script("Alias"));
+            Assert.Contains("AS bigint START WITH 13 INCREMENT BY 7", await Script("Seq"));
+            var tableType = await Script("Items");
+            Assert.Contains($"CREATE TYPE [{schema}].[Items] AS TABLE", tableType);
+            Assert.Contains("[amount] decimal(19,4) NOT NULL", tableType);
+            var fk = await Script("fk_child");
+            Assert.Contains($"ALTER TABLE [{schema}].[Child]", fk);
+            Assert.Contains($"FOREIGN KEY ([parent_id]) REFERENCES [{schema}].[Parent] ([id])", fk);
+        }
+        finally { await session.ExecuteAsync("ROLLBACK TRANSACTION", ct); }
+    }
+
+    [DatabaseFact]
+    public async Task HealthCheckContinuesAfterAnInaccessibleTable()
+    {
+        await using var session = await OpenSessionAsync();
+        var ct = CancellationToken.None;
+        var suffix = Guid.NewGuid().ToString("N");
+        var parsed = CommandTree.Build().Parse("health check");
+        var ctx = new CommandContext(parsed, "health check");
+        var noRules = (System.CommandLine.Option<bool>)parsed.CommandResult.Command.Options.Single(o => o.Name == "--no-rules");
+        await session.ExecuteAsync("BEGIN TRANSACTION", ct);
+        try
+        {
+            await session.ExecuteAsync($"""
+                CREATE TABLE dbo.[probe_{suffix}] (n int);
+                CREATE USER [reader_{suffix}] WITHOUT LOGIN;
+                DENY SELECT ON dbo.[probe_{suffix}] TO [reader_{suffix}];
+                EXECUTE AS USER = 'reader_{suffix}';
+                """, ct);
+            var denied = HealthChecks.Find("duplicate-indexes")! with { Sql = $"SELECT n FROM dbo.[probe_{suffix}]" };
+            var succeeds = HealthChecks.Find("unused-indexes")! with { Sql = "SELECT 'dbo.T' AS object_name" };
+            var result = await HealthCommands.RunChecksAsync(ctx, session, [denied, succeeds], 10, noRules, ct);
+            var skipped = Assert.Single(result["skipped"]!.AsArray())!;
+            Assert.Equal(denied.Id, skipped["id"]!.GetValue<string>());
+            Assert.Equal(229, skipped["sqlError"]!.GetValue<int>());
+            Assert.Equal(succeeds.Id, Assert.Single(result["findings"]!.AsArray())!["id"]!.GetValue<string>());
+            foreach (var key in new[] { "checksRun", "checksWithFindings", "skipped", "findings" })
+                Assert.Equal(1, result["summary"]![key]!.GetValue<int>());
+        }
+        finally { await session.ExecuteAsync("REVERT; ROLLBACK TRANSACTION", ct); }
+    }
+
+    [DatabaseFact]
+    public async Task TuneProcDistinguishesDisabledQueryStoreFromPermissionFailure()
+    {
+        await using var session = await OpenSessionAsync();
+        var ct = CancellationToken.None;
+        await session.ExecuteAsync("USE tempdb", ct); // Query Store is always off here.
+        async Task<JsonNode> Coverage()
+        {
+            var ctx = new CommandContext(CommandTree.Build().Parse("tune proc dbo.P"), "tune proc");
+            var now = DateTimeOffset.UtcNow;
+            await TuneProcCommand.LoadQueryStoreStatementsAsync(session, ctx, 1, now.AddHours(-1), now, ct);
+            Assert.Equal("partial", ctx.Coverage.Completeness);
+            return ctx.Coverage.ToJson()["queryStore"]!;
+        }
+        var disabled = await Coverage();
+        Assert.Equal("disabled", disabled["status"]!.GetValue<string>());
+        Assert.Equal("QUERY_STORE_DISABLED", disabled["reason"]!.GetValue<string>());
+
+        var user = $"qs_reader_{Guid.NewGuid():N}";
+        // SQL Server accepts explicit permissions on this system view only in master.
+        // The principal and its DENY exist only inside the rolled-back transaction.
+        await session.ExecuteAsync("USE master", ct);
+        await session.ExecuteAsync("BEGIN TRANSACTION", ct);
+        try
+        {
+            await session.ExecuteAsync($"""
+                CREATE USER [{user}] WITHOUT LOGIN;
+                DENY SELECT ON OBJECT::sys.database_query_store_options TO [{user}];
+                EXECUTE AS USER = '{user}';
+                """, ct);
+            var denied = await Coverage();
+            Assert.Equal("permissionDenied", denied["status"]!.GetValue<string>());
+            Assert.NotEqual("QUERY_STORE_DISABLED", denied["reason"]!.GetValue<string>());
+        }
+        finally { await session.ExecuteAsync("REVERT; ROLLBACK TRANSACTION", ct); }
     }
 
     [DatabaseFact]

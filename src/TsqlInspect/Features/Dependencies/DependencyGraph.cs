@@ -120,8 +120,8 @@ internal sealed class DependencyGraph(DependencyNode root)
                     if (!_nodes.TryGetValue(link.Node.Key, out var existing))
                     {
                         _nodes[link.Node.Key] = existing = link.Node;
-                        next.Add(link.Node);
                     }
+                    next.Add(existing);
                     link.Apply(outgoing ? AddEdge(n.Key, existing.Key, link.Kind) : AddEdge(existing.Key, n.Key, link.Kind));
                 }
             }
