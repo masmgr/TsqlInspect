@@ -1,5 +1,6 @@
 using System.CommandLine;
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.SqlClient;
@@ -23,9 +24,11 @@ public class SqlDiagnosticsDatabaseTests
 {
     private const string TestConnection = "TSQLINSPECT_TEST_CONNECTION";
 
-    private static async Task<JsonObject> RunCliAsync(params string[] args)
+    private static Task<JsonObject> RunCliAsync(params string[] args) =>
+        RunCliAsync(new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable(TestConnection)), 0, args);
+
+    private static async Task<JsonObject> RunCliAsync(SqlConnectionStringBuilder db, int expectedExitCode, params string[] args)
     {
-        var db = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable(TestConnection));
         var argv = new List<string>(args) { "-S", db.DataSource, "-d", db.InitialCatalog };
         if (db.TrustServerCertificate) argv.Add("-C");
         if (!db.IntegratedSecurity) argv.AddRange(["-U", db.UserID, "-P", db.Password]);
@@ -35,7 +38,7 @@ public class SqlDiagnosticsDatabaseTests
         {
             Console.SetOut(capture);
             var code = await CliRunner.RunAsync([.. argv]);
-            Assert.True(code == 0, capture.ToString());
+            Assert.True(code == expectedExitCode, capture.ToString());
             var response = JsonNode.Parse(capture.ToString())!.AsObject();
             Assert.Equal("3", response["meta"]!["schemaVersion"]!.GetValue<string>());
             return response;
@@ -655,5 +658,130 @@ public class SqlDiagnosticsDatabaseTests
             Assert.Equal(additionalTotal, reader["additional_total"]);
             Assert.False(await reader.ReadAsync());
         }
+    }
+
+    [DatabaseFact]
+    public async Task XeRead_IncludesSinceExcludesUntilAndLimitsNewestEvents()
+    {
+        var name = $"tsqlinspect_read_{Guid.NewGuid():N}";
+        await using var session = await OpenSessionAsync();
+        var ct = CancellationToken.None;
+        var file = await XeFilePathAsync(session, name, ct);
+        await session.ExecuteAsync($"""
+            CREATE EVENT SESSION [{name}] ON SERVER
+            ADD EVENT sqlserver.sql_batch_completed (WHERE ([sqlserver].[client_app_name] = N'{name}'))
+            ADD TARGET package0.event_file (SET filename = N'{file.Replace("'", "''")}');
+            """, ct);
+        try
+        {
+            await session.ExecuteAsync($"ALTER EVENT SESSION [{name}] ON SERVER STATE = START", ct);
+            var settings = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable(TestConnection))
+            {
+                ApplicationName = name,
+                Pooling = false,
+            };
+            await using (var capture = new SqlConnection(settings.ConnectionString))
+            {
+                await capture.OpenAsync(ct);
+                using var command = capture.CreateCommand();
+                // Separate completion timestamps even on servers with coarse timer resolution.
+                command.CommandText = "WAITFOR DELAY '00:00:00.025'; SELECT 1;";
+                for (var i = 0; i < 5; i++) await command.ExecuteScalarAsync(ct);
+            }
+            // Stopping the session flushes the file target before the CLI reads it.
+            await session.ExecuteAsync($"ALTER EVENT SESSION [{name}] ON SERVER STATE = STOP", ct);
+            var rows = await session.RowsAsync("""
+                SELECT CAST(event_data AS xml).value('(/event/@timestamp)[1]', 'datetimeoffset(7)') AS timestamp
+                FROM sys.fn_xe_file_target_read_file(@file, NULL, NULL, NULL)
+                WHERE object_name = 'sql_batch_completed'
+                ORDER BY timestamp;
+                """, new Dictionary<string, object?> { ["@file"] = file[..^4] + "*.xel" }, ct);
+            var timestamps = rows.Select(row => Assert.IsType<DateTimeOffset>(row["timestamp"])).ToArray();
+            Assert.Equal(5, timestamps.Length);
+            Assert.Equal(5, timestamps.Distinct().Count());
+
+            static string Boundary(DateTimeOffset time) => time.ToOffset(TimeSpan.FromHours(9)).ToString("O", CultureInfo.InvariantCulture);
+            static DateTimeOffset EventTime(JsonNode? node) => DateTimeOffset.Parse(node!["timestamp"]!.GetValue<string>(), CultureInfo.InvariantCulture);
+
+            string[] args = ["xe", "read", name, "--target", "event_file", "--event", "sql_batch_completed",
+                "--since", Boundary(timestamps[1]), "--until", Boundary(timestamps[4])];
+            var all = await RunCliAsync([.. args, "--top", "0"]);
+            Assert.Equal(3, all["data"]!["matched"]!.GetValue<int>());
+            Assert.Equal(new[] { timestamps[3], timestamps[2], timestamps[1] }, all["data"]!["events"]!.AsArray().Select(EventTime));
+            Assert.False(all["meta"]!["truncated"]!.GetValue<bool>());
+
+            var limited = await RunCliAsync([.. args, "--top", "1"]);
+            Assert.Equal(timestamps[3], EventTime(Assert.Single(limited["data"]!["events"]!.AsArray())));
+            Assert.Equal(1, limited["meta"]!["returnedCount"]!.GetValue<int>());
+            Assert.True(limited["meta"]!["truncated"]!.GetValue<bool>());
+        }
+        finally { await session.ExecuteAsync($"DROP EVENT SESSION [{name}] ON SERVER", ct); }
+    }
+
+    [DatabaseFact]
+    public async Task XeDeadlocks_FallsBackOnlyWhenTheTargetIsAutomatic()
+    {
+        var name = $"tsqlinspect_deadlocks_{Guid.NewGuid():N}";
+        var login = name + "_reader";
+        var password = $"Aa1!{Guid.NewGuid():N}";
+        await using var session = await OpenSessionAsync();
+        var ct = CancellationToken.None;
+        await session.ExecuteAsync("USE master", ct);
+        var file = await XeFilePathAsync(session, name, ct);
+        await session.ExecuteAsync($"""
+            CREATE EVENT SESSION [{name}] ON SERVER
+            ADD EVENT sqlserver.xml_deadlock_report
+            ADD TARGET package0.event_file (SET filename = N'{file.Replace("'", "''")}'),
+            ADD TARGET package0.ring_buffer;
+            """, ct);
+        try
+        {
+            await session.ExecuteAsync($"ALTER EVENT SESSION [{name}] ON SERVER STATE = START", ct);
+            var permission = session.MajorVersion >= 16 ? "VIEW SERVER PERFORMANCE STATE" : "VIEW SERVER STATE";
+            // Keep session metadata and the ring buffer readable while forcing just the file read to fail.
+            await session.ExecuteAsync($"""
+                CREATE LOGIN [{login}] WITH PASSWORD = N'{password}';
+                CREATE USER [{login}] FOR LOGIN [{login}];
+                GRANT {permission} TO [{login}];
+                DENY SELECT ON sys.fn_xe_file_target_read_file TO [{login}];
+                """, ct);
+            var reader = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable(TestConnection))
+            {
+                InitialCatalog = "master",
+                IntegratedSecurity = false,
+                UserID = login,
+                Password = password,
+            };
+
+            var automatic = await RunCliAsync(reader, 0, "xe", "deadlocks", "--session", name);
+            Assert.Equal("ring_buffer", automatic["data"]!["target"]!.GetValue<string>());
+            Assert.Contains(automatic["meta"]!["warnings"]!.AsArray(), warning =>
+                warning!.GetValue<string>().Contains("fell back to the ring_buffer target", StringComparison.Ordinal));
+
+            foreach (var (option, value) in new[] { ("--target", "event_file"), ("--file", file[..^4] + "*.xel") })
+            {
+                var failed = await RunCliAsync(reader, ErrorCodes.ExitCodeFor(ErrorCodes.SqlError),
+                    "xe", "deadlocks", "--session", name, option, value);
+                Assert.False(failed["ok"]!.GetValue<bool>());
+                Assert.Equal(ErrorCodes.SqlError, failed["error"]!["code"]!.GetValue<string>());
+                Assert.Contains(failed["error"]!["details"]!.AsArray(), error => error!["number"]!.GetValue<int>() == 229);
+            }
+        }
+        finally
+        {
+            await session.ExecuteAsync($"""
+                DROP EVENT SESSION [{name}] ON SERVER;
+                DROP USER IF EXISTS [{login}];
+                IF SUSER_ID(N'{login}') IS NOT NULL DROP LOGIN [{login}];
+                """, ct);
+        }
+    }
+
+    private static async Task<string> XeFilePathAsync(SqlSession session, string name, CancellationToken ct)
+    {
+        var errorLog = Assert.IsType<string>(await session.ScalarAsync("SELECT CAST(SERVERPROPERTY('ErrorLogFileName') AS nvarchar(4000))", null, ct));
+        var separator = errorLog.LastIndexOfAny(['/', '\\']);
+        Assert.True(separator >= 0, errorLog);
+        return errorLog[..(separator + 1)] + name + ".xel";
     }
 }
