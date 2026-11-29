@@ -12,5 +12,12 @@
 
     <!-- Enforce zero warnings in Release builds and CI -->
     <TreatWarningsAsErrors Condition="'$(Configuration)' == 'Release' or '$(GITHUB_ACTIONS)' == 'true'">true</TreatWarningsAsErrors>
+
+    <!-- Code metrics threshold configuration (overridable for full-project metrics collection) -->
+    <CodeMetricsConfigFile Condition="'$(CodeMetricsConfigFile)' == ''">$(MSBuildThisFileDirectory)CodeMetricsConfig.txt</CodeMetricsConfigFile>
   </PropertyGroup>
+
+  <ItemGroup Condition="Exists('$(CodeMetricsConfigFile)')">
+    <AdditionalFiles Include="$(CodeMetricsConfigFile)" Visible="false" />
+  </ItemGroup>
 </Project>

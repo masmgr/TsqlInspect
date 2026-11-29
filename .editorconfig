@@ -110,6 +110,13 @@ dotnet_naming_rule.private_fields_underscore.severity = suggestion
 # Review SQL queries for security vulnerabilities (suppress with justification at the single dynamic SQL entry point)
 dotnet_diagnostic.CA2100.severity = warning
 
+# --- code metrics / complexity analyzers (thresholds in CodeMetricsConfig.txt) ---
+dotnet_diagnostic.CA1501.severity = warning
+dotnet_diagnostic.CA1502.severity = warning
+dotnet_diagnostic.CA1505.severity = warning
+dotnet_diagnostic.CA1506.severity = warning
+dotnet_diagnostic.CA1509.severity = warning
+
 [tests/**/*.cs]
 # Allow underscores in xUnit test method names (e.g. Method_Condition_Expected)
 dotnet_diagnostic.CA1707.severity = none
@@ -117,4 +124,9 @@ dotnet_diagnostic.CA1707.severity = none
 dotnet_diagnostic.CA1861.severity = none
 # Allow dynamic SQL in database integration tests
 dotnet_diagnostic.CA2100.severity = none
+# Do not enforce production complexity ceilings on test suites
+dotnet_diagnostic.CA1501.severity = none
+dotnet_diagnostic.CA1502.severity = none
+dotnet_diagnostic.CA1505.severity = none
+dotnet_diagnostic.CA1506.severity = none
 

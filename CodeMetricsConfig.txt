@@ -1,0 +1,16 @@
+# .NET Code Metrics Analyzer (CA1501 / CA1502 / CA1505 / CA1506) thresholds.
+# Enforced as warnings in Debug and errors in Release/CI (TreatWarningsAsErrors).
+# Values reflect current baseline ceilings; tighten as hotspots are refactored.
+
+# Depth of inheritance (default: 4, current max: 1)
+CA1501: 4
+
+# Cyclomatic complexity per member (default: 25, current max: 80)
+CA1502: 80
+
+# Maintainability index, 0-100 higher is better (default: 20, current min: 25)
+CA1505: 25
+
+# Class coupling (default: Type 95 / Member 40, current max: Type 73 / Method 49)
+CA1506(Type): 75
+CA1506(Method): 50

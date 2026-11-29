@@ -39,6 +39,14 @@ Release 構成でビルドすると、`src/TsqlInspect/bin/Release/net10.0/tsqli
 dotnet build -c Release
 ```
 
+ビルド時は .NET SDK 標準のコードメトリクス規則（`CA1501` 継承深度 / `CA1502` 循環的複雑度 / `CA1505` 保守容易性指数 / `CA1506` クラス結合度）が [CodeMetricsConfig.txt](CodeMetricsConfig.txt) の上限で評価されます（`Release` 構成および CI では警告をエラーとして扱います）。CI ではさらに [complexity-baseline.json](complexity-baseline.json) によるラチェット検証と、Coverlet カバレッジを結合した CRAP スコア・ホットスポットの可視化レポートを出力します。ローカルで詳細レポートを生成する場合は、カバレッジ付きテストと全量 SARIF ビルドの後に [scripts/complexity-report.py](scripts/complexity-report.py) を実行してください。
+
+```powershell
+# 全量メトリクス SARIF を生成してレポート出力（例: ErrorLog は絶対パスで指定）
+dotnet build src/TsqlInspect -c Release --no-incremental -p:CodeMetricsConfigFile="$PWD\path\to\all-metrics\CodeMetricsConfig.txt" -p:ErrorLog="$PWD\artifacts\complexity\metrics.sarif" -p:TreatWarningsAsErrors=false -p:PreferredUILang=en-US
+python scripts/complexity-report.py --sarif artifacts/complexity/metrics.sarif --cobertura "TestResults/**/coverage.cobertura.xml" --baseline complexity-baseline.json --markdown-out artifacts/complexity/summary.md --json-out artifacts/complexity/metrics.json --check-ratchet
+```
+
 ### 実行ファイルとして発行（`dotnet publish`）
 
 他の環境やコーディングエージェントから呼び出すための実行ファイルを出力するには `dotnet publish` を使用します。

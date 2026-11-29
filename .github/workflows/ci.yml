@@ -91,3 +91,49 @@ jobs:
 
       - name: Verify dotnet tool package
         run: dotnet pack src/TsqlInspect --no-build --configuration Release -o artifacts/nupkg
+
+      - name: Collect full complexity metrics (SARIF)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          DOTNET_CLI_UI_LANGUAGE: en
+        run: |
+          mkdir -p "$RUNNER_TEMP/metrics-all" artifacts/complexity
+          cat <<'EOF' > "$RUNNER_TEMP/metrics-all/CodeMetricsConfig.txt"
+          CA1501: 0
+          CA1502: 0
+          CA1505: 100
+          CA1506: 0
+          EOF
+          dotnet build src/TsqlInspect/TsqlInspect.csproj \
+            --no-restore --no-incremental --configuration Release \
+            "-p:CodeMetricsConfigFile=$RUNNER_TEMP/metrics-all/CodeMetricsConfig.txt" \
+            "-p:ErrorLog=$GITHUB_WORKSPACE/artifacts/complexity/metrics.sarif" \
+            -p:TreatWarningsAsErrors=false \
+            -p:PreferredUILang=en-US \
+            -v minimal
+
+      - name: Generate complexity report and check ratchet
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          python3 scripts/complexity-report.py \
+            --sarif artifacts/complexity/metrics.sarif \
+            --cobertura "TestResults/**/coverage.cobertura.xml" \
+            --baseline complexity-baseline.json \
+            --markdown-out artifacts/complexity/summary.md \
+            --json-out artifacts/complexity/metrics.json \
+            --check-ratchet
+
+      - name: Publish complexity summary
+        if: always() && matrix.os == 'ubuntu-latest' && hashFiles('artifacts/complexity/summary.md') != ''
+        shell: bash
+        run: cat artifacts/complexity/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload complexity report artifact
+        if: always() && matrix.os == 'ubuntu-latest' && hashFiles('artifacts/complexity/metrics.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: complexity-report
+          path: artifacts/complexity
+          retention-days: 14
