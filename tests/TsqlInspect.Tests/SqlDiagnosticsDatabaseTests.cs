@@ -600,4 +600,60 @@ public class SqlDiagnosticsDatabaseTests
         Assert.Equal(0.10m, reader["avg_wait_ms"]);
         Assert.False(await reader.ReadAsync());
     }
+
+    [DatabaseFact]
+    public async Task QueryStoreRegressed_WeightsExecutionsAtWindowBoundariesAndConvertsUnits()
+    {
+        // Query Store assigns interval timestamps itself. Supply fixed catalog rows and run the production aggregation in SQL Server.
+        const string fixture = """
+            DECLARE @history datetimeoffset = '2026-01-02T00:00:00+00:00',
+                    @recent datetimeoffset = '2026-01-04T00:00:00+00:00';
+            DECLARE @top int = 20, @min int = 2, @len int = 300;
+            DECLARE @plans TABLE (plan_id bigint, query_id bigint);
+            DECLARE @intervals TABLE (runtime_stats_interval_id bigint, start_time datetimeoffset);
+            DECLARE @runtime TABLE (plan_id bigint, runtime_stats_interval_id bigint, count_executions bigint,
+                                    avg_duration float, avg_query_max_used_memory float);
+            DECLARE @queries TABLE (query_id bigint, object_id int, query_text_id bigint);
+            DECLARE @texts TABLE (query_text_id bigint, query_sql_text nvarchar(max));
+
+            INSERT @plans VALUES (1,7), (2,8), (3,9);
+            INSERT @queries VALUES (7,0,7), (8,0,8), (9,0,9);
+            INSERT @texts VALUES (7,N'Regressed'), (8,N'No history'), (9,N'Improved');
+            INSERT @intervals VALUES (1,'2026-01-01T23:59:59+00:00'), (2,@history),
+                                     (3,'2026-01-03T23:59:59+00:00'), (4,@recent),
+                                     (5,'2026-01-05T00:00:00+00:00');
+            -- Each row holds average duration in microseconds and average memory in 8-KB pages.
+            INSERT @runtime VALUES (1,1,100,9000,10), (1,2,1,3000,5), (1,3,4,1000,1),
+                                   (1,4,1,1000,2), (1,5,9,3000,4),
+                                   (2,4,4,3000,4),
+                                   (3,2,5,3000,4), (3,4,5,1000,2);
+            """;
+
+        await using var connection = new SqlConnection(Environment.GetEnvironmentVariable(TestConnection));
+        await connection.OpenAsync();
+        foreach (var (name, recentAverage, historyAverage, ratio, additionalTotal) in new[]
+        {
+            ("duration", 2.80m, 1.40m, 2.00m, 14.00m),
+            ("memory", 30.40m, 14.40m, 2.11m, 160.00m),
+        })
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = fixture + "\n" + QueryStoreSql.Regressed(Metric.All[name])
+                .Replace("sys.query_store_runtime_stats_interval", "@intervals")
+                .Replace("sys.query_store_runtime_stats", "@runtime")
+                .Replace("sys.query_store_plan", "@plans")
+                .Replace("sys.query_store_query_text", "@texts")
+                .Replace("sys.query_store_query", "@queries");
+            using var reader = await cmd.ExecuteReaderAsync();
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(7L, reader["query_id"]);
+            Assert.Equal(10L, reader["recent_executions"]);
+            Assert.Equal(5L, reader["history_executions"]);
+            Assert.Equal(recentAverage, reader["recent_avg"]);
+            Assert.Equal(historyAverage, reader["history_avg"]);
+            Assert.Equal(ratio, reader["regression_ratio"]);
+            Assert.Equal(additionalTotal, reader["additional_total"]);
+            Assert.False(await reader.ReadAsync());
+        }
+    }
 }
