@@ -1,0 +1,98 @@
+name: SQL Server Integration Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  database-tests:
+    name: SQL Server 2022 (Ubuntu x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Build integration tests
+        run: dotnet build tests/TsqlInspect.Tests/TsqlInspect.Tests.csproj --configuration Release
+
+      - name: Start SQL Server and run integration tests
+        shell: bash
+        run: |
+          MSSQL_SA_PASSWORD="Aa1!$(openssl rand -hex 24)"
+          export MSSQL_SA_PASSWORD
+          echo "::add-mask::$MSSQL_SA_PASSWORD"
+
+          container=tsqlinspect-integration
+          cleanup() {
+            local status=$?
+            if (( status != 0 )); then
+              docker logs --tail 100 "$container" >&2 || true
+            fi
+            docker rm -f "$container" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker run --detach --name "$container" \
+            --env ACCEPT_EULA=Y --env MSSQL_PID=Developer --env MSSQL_SA_PASSWORD \
+            --publish 127.0.0.1::1433 \
+            mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04
+
+          sqlcmd() {
+            SQLCMDPASSWORD="$MSSQL_SA_PASSWORD" docker exec --env SQLCMDPASSWORD "$container" \
+              /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 2 "$@"
+          }
+
+          for ((attempt = 1; ; attempt++)); do
+            if sqlcmd -d master -Q 'SELECT 1' >/dev/null 2>&1; then
+              break
+            fi
+            if (( attempt == 30 )); then
+              echo '::error::SQL Server did not become ready.'
+              exit 1
+            fi
+            sleep 2
+          done
+
+          sqlcmd -d master -Q 'CREATE DATABASE TsqlInspectIntegration'
+          endpoint=$(docker port "$container" 1433/tcp)
+          export TSQLINSPECT_TEST_CONNECTION="Server=127.0.0.1,${endpoint##*:};Database=TsqlInspectIntegration;User ID=sa;Password=$MSSQL_SA_PASSWORD;TrustServerCertificate=True"
+
+          dotnet test tests/TsqlInspect.Tests/TsqlInspect.Tests.csproj \
+            --no-build --configuration Release --filter 'Category=Database' \
+            --results-directory TestResults/database --logger 'trx;LogFileName=database.trx'
+
+      - name: Verify the full database suite ran
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          report = ET.parse('TestResults/database/database.trx')
+          counters = report.find('./{*}ResultSummary/{*}Counters')
+          if counters is None:
+              raise SystemExit('No test counters found in the TRX report.')
+
+          total = int(counters.attrib['total'])
+          passed = int(counters.attrib['passed'])
+          if total < 21 or passed != total:
+              raise SystemExit(f'Expected at least 21 database tests and no skips. Passed {passed} of {total}.')
+          print(f'All {passed} database tests passed.')
+          PY
+
+      - name: Upload test results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: sql-server-integration-results
+          path: TestResults/database/database.trx
