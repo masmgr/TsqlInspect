@@ -41,6 +41,28 @@ public static partial class SqlParamParser
         return "@" + trimmed;
     }
 
+    private static readonly Dictionary<string, (SqlDbType DbType, Func<string, string, object> Parse)> ScalarParsers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["int"] = (SqlDbType.Int, (name, raw) => ParseInt(name, raw)),
+        ["integer"] = (SqlDbType.Int, (name, raw) => ParseInt(name, raw)),
+        ["bigint"] = (SqlDbType.BigInt, (name, raw) => ParseLong(name, raw)),
+        ["smallint"] = (SqlDbType.SmallInt, (name, raw) => ParseShort(name, raw)),
+        ["tinyint"] = (SqlDbType.TinyInt, (name, raw) => ParseByte(name, raw)),
+        ["bit"] = (SqlDbType.Bit, (name, raw) => ParseBool(name, raw)),
+        ["bool"] = (SqlDbType.Bit, (name, raw) => ParseBool(name, raw)),
+        ["boolean"] = (SqlDbType.Bit, (name, raw) => ParseBool(name, raw)),
+        ["money"] = (SqlDbType.Money, (name, raw) => ParseDecimal(name, raw)),
+        ["float"] = (SqlDbType.Float, (name, raw) => ParseDouble(name, raw)),
+        ["real"] = (SqlDbType.Real, (name, raw) => ParseFloat(name, raw)),
+        ["date"] = (SqlDbType.Date, (name, raw) => ParseDateTime(name, raw).Date),
+        ["datetime"] = (SqlDbType.DateTime, (name, raw) => ParseDateTime(name, raw)),
+        ["datetime2"] = (SqlDbType.DateTime2, (name, raw) => ParseDateTime(name, raw)),
+        ["datetimeoffset"] = (SqlDbType.DateTimeOffset, (name, raw) => ParseDateTimeOffset(name, raw)),
+        ["time"] = (SqlDbType.Time, (name, raw) => ParseTimeSpan(name, raw)),
+        ["uniqueidentifier"] = (SqlDbType.UniqueIdentifier, (name, raw) => ParseGuid(name, raw)),
+        ["guid"] = (SqlDbType.UniqueIdentifier, (name, raw) => ParseGuid(name, raw)),
+    };
+
     private static TypedSqlParam ParseTypedValue(string name, string typeSpec, string rawValue)
     {
         var match = TypePattern().Match(typeSpec);
@@ -52,60 +74,34 @@ public static partial class SqlParamParser
         var arg2 = match.Groups["arg2"].Success ? match.Groups["arg2"].Value : null;
         var isNull = rawValue.Equals("null", StringComparison.OrdinalIgnoreCase);
 
-        switch (baseType)
+        if (ScalarParsers.TryGetValue(baseType, out var scalar))
+            return new TypedSqlParam(scalar.DbType, isNull ? null : scalar.Parse(name, rawValue));
+
+        return baseType switch
         {
-            case "int" or "integer":
-                return new TypedSqlParam(SqlDbType.Int, isNull ? null : ParseInt(name, rawValue));
-            case "bigint":
-                return new TypedSqlParam(SqlDbType.BigInt, isNull ? null : ParseLong(name, rawValue));
-            case "smallint":
-                return new TypedSqlParam(SqlDbType.SmallInt, isNull ? null : ParseShort(name, rawValue));
-            case "tinyint":
-                return new TypedSqlParam(SqlDbType.TinyInt, isNull ? null : ParseByte(name, rawValue));
-            case "bit" or "bool" or "boolean":
-                return new TypedSqlParam(SqlDbType.Bit, isNull ? null : ParseBool(name, rawValue));
-            case "decimal" or "numeric":
-                {
-                    byte? p = arg1 is not null ? ParseByteArg(name, typeSpec, arg1, 1, 38) : (isNull ? (byte)18 : null);
-                    byte? s = arg2 is not null ? ParseByteArg(name, typeSpec, arg2, 0, p ?? 38) : (isNull && arg1 is null ? (byte)4 : null);
-                    return new TypedSqlParam(SqlDbType.Decimal, isNull ? null : ParseDecimal(name, rawValue), Precision: p, Scale: s);
-                }
-            case "money":
-                return new TypedSqlParam(SqlDbType.Money, isNull ? null : ParseDecimal(name, rawValue));
-            case "float":
-                return new TypedSqlParam(SqlDbType.Float, isNull ? null : ParseDouble(name, rawValue));
-            case "real":
-                return new TypedSqlParam(SqlDbType.Real, isNull ? null : ParseFloat(name, rawValue));
-            case "date":
-                return new TypedSqlParam(SqlDbType.Date, isNull ? null : ParseDateTime(name, rawValue).Date);
-            case "datetime":
-                return new TypedSqlParam(SqlDbType.DateTime, isNull ? null : ParseDateTime(name, rawValue));
-            case "datetime2":
-                return new TypedSqlParam(SqlDbType.DateTime2, isNull ? null : ParseDateTime(name, rawValue));
-            case "datetimeoffset":
-                return new TypedSqlParam(SqlDbType.DateTimeOffset, isNull ? null : ParseDateTimeOffset(name, rawValue));
-            case "time":
-                return new TypedSqlParam(SqlDbType.Time, isNull ? null : ParseTimeSpan(name, rawValue));
-            case "uniqueidentifier" or "guid":
-                return new TypedSqlParam(SqlDbType.UniqueIdentifier, isNull ? null : ParseGuid(name, rawValue));
-            case "varchar":
-                return StringParam(SqlDbType.VarChar, name, typeSpec, arg1, rawValue, isNull, maxNonLob: 8000);
-            case "nvarchar":
-                return StringParam(SqlDbType.NVarChar, name, typeSpec, arg1, rawValue, isNull, maxNonLob: 4000);
-            case "char":
-                return StringParam(SqlDbType.Char, name, typeSpec, arg1, rawValue, isNull, maxNonLob: 8000, allowMax: false);
-            case "nchar":
-                return StringParam(SqlDbType.NChar, name, typeSpec, arg1, rawValue, isNull, maxNonLob: 4000, allowMax: false);
-            case "varbinary":
-                {
-                    int? size = ParseSizeArg(name, typeSpec, arg1, maxNonLob: 8000, allowMax: true);
-                    var bytes = isNull ? null : ValueParsers.ParseHex(rawValue, name);
-                    size ??= bytes is not null && bytes.Length > 8000 ? -1 : 8000;
-                    return new TypedSqlParam(SqlDbType.VarBinary, bytes, Size: size);
-                }
-            default:
-                throw CliException.InvalidArgument($"Unsupported parameter type '{typeSpec}' for {name}.", SupportedTypesHint);
-        }
+            "decimal" or "numeric" => DecimalParam(name, typeSpec, arg1, arg2, rawValue, isNull),
+            "varchar" => StringParam(SqlDbType.VarChar, name, typeSpec, arg1, rawValue, isNull, maxNonLob: 8000),
+            "nvarchar" => StringParam(SqlDbType.NVarChar, name, typeSpec, arg1, rawValue, isNull, maxNonLob: 4000),
+            "char" => StringParam(SqlDbType.Char, name, typeSpec, arg1, rawValue, isNull, maxNonLob: 8000, allowMax: false),
+            "nchar" => StringParam(SqlDbType.NChar, name, typeSpec, arg1, rawValue, isNull, maxNonLob: 4000, allowMax: false),
+            "varbinary" => VarBinaryParam(name, typeSpec, arg1, rawValue, isNull),
+            _ => throw CliException.InvalidArgument($"Unsupported parameter type '{typeSpec}' for {name}.", SupportedTypesHint),
+        };
+    }
+
+    private static TypedSqlParam DecimalParam(string name, string typeSpec, string? arg1, string? arg2, string rawValue, bool isNull)
+    {
+        byte? p = arg1 is not null ? ParseByteArg(name, typeSpec, arg1, 1, 38) : (isNull ? (byte)18 : null);
+        byte? s = arg2 is not null ? ParseByteArg(name, typeSpec, arg2, 0, p ?? 38) : (isNull && arg1 is null ? (byte)4 : null);
+        return new TypedSqlParam(SqlDbType.Decimal, isNull ? null : ParseDecimal(name, rawValue), Precision: p, Scale: s);
+    }
+
+    private static TypedSqlParam VarBinaryParam(string name, string typeSpec, string? arg1, string rawValue, bool isNull)
+    {
+        var size = ParseSizeArg(name, typeSpec, arg1, maxNonLob: 8000, allowMax: true);
+        var bytes = isNull ? null : ValueParsers.ParseHex(rawValue, name);
+        size ??= bytes is not null && bytes.Length > 8000 ? -1 : 8000;
+        return new TypedSqlParam(SqlDbType.VarBinary, bytes, Size: size);
     }
 
     private static TypedSqlParam StringParam(SqlDbType dbType, string name, string typeSpec, string? arg, string rawValue, bool isNull, int maxNonLob, bool allowMax = true)

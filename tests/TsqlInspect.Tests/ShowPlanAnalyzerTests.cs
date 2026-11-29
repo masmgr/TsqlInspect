@@ -409,4 +409,42 @@ public class ShowPlanAnalyzerTests
         Assert.Equal("unchanged", unchanged["summary"]!["verdict"]!.GetValue<string>());
         Assert.False(unchanged["statements"]![0]!["planChanged"]!.GetValue<bool>());
     }
+
+    [Fact]
+    public void ZeroStatementCost_NullCostPercent_DoesNotTriggerLookupScanOrSort()
+    {
+        const string xml = """
+            <ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.5" Build="16.0">
+              <BatchSequence><Batch><Statements>
+                <StmtSimple StatementId="1" StatementText="SELECT * FROM dbo.T ORDER BY C1" StatementType="SELECT" StatementSubTreeCost="0" StatementEstRows="1">
+                  <QueryPlan>
+                    <RelOp NodeId="0" PhysicalOp="Sort" LogicalOp="Sort" EstimateRows="1" EstimatedTotalSubtreeCost="0">
+                      <Sort>
+                        <RelOp NodeId="1" PhysicalOp="Key Lookup" LogicalOp="Key Lookup" EstimateRows="1" EstimatedTotalSubtreeCost="0">
+                          <IndexScan Lookup="1">
+                            <Object Schema="[dbo]" Table="[T]" Index="[PK_T]" />
+                            <RelOp NodeId="2" PhysicalOp="Table Scan" LogicalOp="Table Scan" EstimateRows="1" EstimatedRowsRead="50000" EstimatedTotalSubtreeCost="0">
+                              <TableScan>
+                                <Object Schema="[dbo]" Table="[T]" />
+                              </TableScan>
+                            </RelOp>
+                          </IndexScan>
+                        </RelOp>
+                      </Sort>
+                    </RelOp>
+                  </QueryPlan>
+                </StmtSimple>
+              </Statements></Batch></BatchSequence>
+            </ShowPlanXML>
+            """;
+
+        var analysis = ShowPlanAnalyzer.Analyze(xml);
+        var kinds = analysis["issues"]!.AsArray()
+            .Select(i => i!["kind"]!.GetValue<string>())
+            .ToList();
+
+        Assert.DoesNotContain("lookup", kinds);
+        Assert.DoesNotContain("scan", kinds);
+        Assert.DoesNotContain("sort", kinds);
+    }
 }

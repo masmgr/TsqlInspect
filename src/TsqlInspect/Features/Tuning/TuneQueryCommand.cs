@@ -70,79 +70,116 @@ internal static class TuneQueryCommand
                 "Combines plan findings, static code findings and referenced-table health into one prioritized findings[] list.",
             ],
         });
-        cmd.Handle(async (ctx, ct) =>
-        {
-            var sql = await input.ReadSqlAsync(ctx, ct);
-            var parameters = input.ReadParams(ctx);
-            var runMode = ctx.Get(mode);
-            var findings = new List<Finding>();
-
-            if (!ctx.Get(noCode))
-                findings.AddRange(CodeSmells.Analyze(sql));
-
-            await using var s = await ctx.OpenAsync(ct, readOnlyIntent: true);
-            var actual = runMode == "actual";
-            var collected = await PlanCollector.CollectAsync(s, sql, parameters, actual, resultRows: 0, ct);
-            var plans = collected.Plans;
-
-            var analyzeOptions = PlanOutput.AnalyzeOptionsFor(ctx, includeOperators: ctx.Get(includeOperators));
-            var analyses = new List<JsonObject>();
-            var saved = new JsonArray();
-            var savePath = ctx.Get(save);
-            for (var i = 0; i < plans.Count; i++)
-            {
-                var analysis = ShowPlanAnalyzer.Analyze(plans[i], analyzeOptions);
-                var (planFindings, _) = StatementSql.PlanFindings(analysis, plans.Count > 1 ? i : null, s.Database);
-                findings.AddRange(planFindings);
-                analyses.Add(analysis);
-                if (savePath is not null)
-                {
-                    var path = PlanOutput.SavePathFor(savePath, i, plans.Count);
-                    await File.WriteAllTextAsync(path, plans[i], ct);
-                    saved.Add(Path.GetFullPath(path));
-                }
-            }
-
-            var planCombined = PlanOutput.Combine(analyses, ctx, includeRules: false, database: s.Database);
-            // Plan findings are already unified into the top-level findings[] list.
-            planCombined.Remove("findings");
-            planCombined.Remove("summary");
-            if (saved.Count > 0) planCombined["savedFiles"] = saved;
-
-            var result = new JsonObject
-            {
-                ["mode"] = runMode,
-                ["plan"] = planCombined,
-            };
-
-            if (ctx.Get(noTables))
-                ctx.Coverage.NotRequested("tables", "--no-tables");
-            else
-            {
-                try
-                {
-                    result["tables"] = await BuildTablesAsync(s, ctx, sql, analyses, findings, ct);
-                }
-                catch (SqlException ex)
-                {
-                    RecordTableError(ctx, ex.Number, ex.Message);
-                    result["tables"] = new JsonArray();
-                }
-            }
-            result["coverage"] = ctx.Coverage.ToJson();
-
-            if (actual && s.Messages.Count > 0)
-            {
-                result["messages"] = Json.Strings(s.Messages);
-            }
-
-            ctx.RowCount = findings.Count;
-            result["summary"] = FindingOutput.Summary(findings);
-            result["findings"] = FindingOutput.Array(ctx, findings);
-            FindingOutput.AddRules(ctx, noRules, result, findings);
-            return result;
-        });
+        cmd.Handle(async (ctx, ct) => await ExecuteAsync(
+            ctx,
+            input,
+            ctx.Get(mode),
+            ctx.Get(save),
+            ctx.Get(noTables),
+            ctx.Get(noCode),
+            ctx.Get(includeOperators),
+            noRules,
+            ct));
         return cmd;
+    }
+
+    private static async Task<JsonObject> ExecuteAsync(
+        CommandContext ctx,
+        SqlInputOptions input,
+        string runMode,
+        string? savePath,
+        bool skipTables,
+        bool skipCode,
+        bool includeOperators,
+        Option<bool> noRules,
+        CancellationToken ct)
+    {
+        var sql = await input.ReadSqlAsync(ctx, ct);
+        var parameters = input.ReadParams(ctx);
+        var findings = new List<Finding>();
+
+        if (!skipCode)
+            findings.AddRange(CodeSmells.Analyze(sql));
+
+        await using var s = await ctx.OpenAsync(ct, readOnlyIntent: true);
+        var actual = runMode == "actual";
+        var collected = await PlanCollector.CollectAsync(s, sql, parameters, actual, resultRows: 0, ct);
+        var (analyses, saved) = await AnalyzeCollectedPlansAsync(s, ctx, collected.Plans, savePath, includeOperators, findings, ct);
+
+        var planCombined = PlanOutput.Combine(analyses, ctx, includeRules: false, database: s.Database);
+        // Plan findings are already unified into the top-level findings[] list.
+        planCombined.Remove("findings");
+        planCombined.Remove("summary");
+        if (saved.Count > 0) planCombined["savedFiles"] = saved;
+
+        var result = new JsonObject
+        {
+            ["mode"] = runMode,
+            ["plan"] = planCombined,
+        };
+        await PopulateTablesSectionAsync(s, ctx, sql, analyses, skipTables, result, findings, ct);
+        result["coverage"] = ctx.Coverage.ToJson();
+        if (actual && s.Messages.Count > 0) result["messages"] = Json.Strings(s.Messages);
+
+        ctx.RowCount = findings.Count;
+        result["summary"] = FindingOutput.Summary(findings);
+        result["findings"] = FindingOutput.Array(ctx, findings);
+        FindingOutput.AddRules(ctx, noRules, result, findings);
+        return result;
+    }
+
+    private static async Task<(List<JsonObject> Analyses, JsonArray Saved)> AnalyzeCollectedPlansAsync(
+        SqlSession s,
+        CommandContext ctx,
+        List<string> plans,
+        string? savePath,
+        bool includeOperators,
+        List<Finding> findings,
+        CancellationToken ct)
+    {
+        var analyzeOptions = PlanOutput.AnalyzeOptionsFor(ctx, includeOperators: includeOperators);
+        var analyses = new List<JsonObject>(plans.Count);
+        var saved = new JsonArray();
+        for (var i = 0; i < plans.Count; i++)
+        {
+            var analysis = ShowPlanAnalyzer.Analyze(plans[i], analyzeOptions);
+            var (planFindings, _) = StatementSql.PlanFindings(analysis, plans.Count > 1 ? i : null, s.Database);
+            findings.AddRange(planFindings);
+            analyses.Add(analysis);
+            if (savePath is not null)
+            {
+                var path = PlanOutput.SavePathFor(savePath, i, plans.Count);
+                await File.WriteAllTextAsync(path, plans[i], ct);
+                saved.Add(Path.GetFullPath(path));
+            }
+        }
+        return (analyses, saved);
+    }
+
+    private static async Task PopulateTablesSectionAsync(
+        SqlSession s,
+        CommandContext ctx,
+        string sql,
+        List<JsonObject> analyses,
+        bool skipTables,
+        JsonObject result,
+        List<Finding> findings,
+        CancellationToken ct)
+    {
+        if (skipTables)
+        {
+            ctx.Coverage.NotRequested("tables", "--no-tables");
+            return;
+        }
+        try
+        {
+            result["tables"] = await BuildTablesAsync(s, ctx, sql, analyses, findings, ct);
+        }
+        catch (SqlException ex)
+        {
+            RecordTableError(ctx, ex.Number, ex.Message);
+            result["tables"] = new JsonArray();
+        }
     }
 
     private static async Task<JsonArray> BuildTablesAsync(

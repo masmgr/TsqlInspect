@@ -111,102 +111,149 @@ internal static class TuneProcCommand
                 "Code checks (`code-*`) use T-SQL ScriptDom AST analysis over the full definition (including unexecuted branches); plan checks (`plan-*`) confirm patterns in the execution plan. When a `code-*` finding matches a `plan-*` finding in the same statement, it carries `target.statementKey`, `target.rank`, `facts.confirmedInPlan` and `causalStatus: corroborated`.",
             ],
         });
-        cmd.Handle(async (ctx, ct) =>
-        {
-            var (from, to) = window.Resolve(ctx, "7d");
-            await using var s = await ctx.OpenAsync(ct);
-            var obj = await ObjectResolver.ResolveAsync(s, ctx.Get(proc), ct);
-            if (obj.TypeCode is not "P")
-                throw CliException.InvalidArgument($"'{obj.FullName}' is a {obj.Kind}, not a T-SQL stored procedure.",
-                    obj.TypeCode is "U" or "V" ? "Use `tsqlinspect tune table` for tables." : "Use `tsqlinspect tune cache --object <name>` for other modules.");
-            var p = new Dictionary<string, object?> { ["@id"] = obj.ObjectId };
-            var metaSets = await s.QueryAllAsync($"""
-                SELECT OBJECT_DEFINITION(@id) AS definition;
-                {ParametersSql}
-                {ProcStatsSql}
-                SELECT name FROM sys.all_columns WHERE object_id = OBJECT_ID(N'sys.dm_exec_query_stats');
-                """, p, ct);
-            var definition = metaSets[0].Rows.FirstOrDefault()?.Str("definition");
-            if (definition is null)
-            {
-                ctx.Warn("The definition is not readable (encrypted or no VIEW DEFINITION): line numbers and code checks are unavailable.");
-                ctx.Coverage.Unavailable("definition", CoverageStatus.Unavailable, "ENCRYPTED_OR_NO_VIEW_DEFINITION", "VIEW DEFINITION");
-            }
-            else
-            {
-                ctx.Coverage.Collected("definition", rowCount: 1);
-            }
-            var lineStarts = definition is null ? null : CodeSmells.LineStarts(definition);
-
-            var findings = new List<Finding>();
-            var result = new JsonObject
-            {
-                ["procedure"] = obj.ToJson(),
-                ["definitionLines"] = lineStarts?.Count,
-                ["parameters"] = BuildParametersJson(metaSets[1].Rows),
-            };
-
-            if (metaSets[2].Rows.FirstOrDefault() is { } procStats)
-            {
-                result["stats"] = BuildProcStatsJson(ctx, procStats);
-                ctx.Coverage.Collected("procStats", rowCount: 1, note: "Cumulative since plan was cached.",
-                    extra: new JsonObject { ["cachedTime"] = ctx.Value(procStats.Get("cached_time")), ["lastExecutionTime"] = ctx.Value(procStats.Get("last_execution_time")) });
-            }
-            else
-            {
-                ctx.Coverage.Collected("procStats", rowCount: 0, absenceMeaning: "NO_MATCH_IN_CURRENT_CACHE", note: "Procedure currently has no cached plan in sys.dm_exec_procedure_stats.");
-            }
-
-            var cols = new HashSet<string>(metaSets[3].Rows.Select(r => r.Str("name")!), StringComparer.OrdinalIgnoreCase);
-            var rs = await s.QueryAsync(StatementSql.Stats(cols,
-                "qs.plan_handle IN (SELECT plan_handle FROM sys.dm_exec_procedure_stats WHERE database_id = DB_ID() AND object_id = @procId)",
-                "qs.total_worker_time", includeGlobalStats: false), new Dictionary<string, object?> { ["@top"] = 1000, ["@len"] = 300, ["@procId"] = obj.ObjectId }, ct);
-            ctx.Coverage.Collected("planCache", rowCount: rs.Rows.Count, absenceMeaning: "NO_MATCH_IN_CURRENT_CACHE",
-                note: "Cumulative statistics for statements currently in the plan cache.");
-
-            var qsRows = await LoadQueryStoreStatementsAsync(s, ctx, obj.ObjectId, from, to, ct);
-            var statements = BuildStatements(rs.Rows, qsRows, definition, v => ctx.Value(v));
-            await AttachStatementPlansAsync(s, ctx, statements, Math.Max(0, ctx.Get(topStatements)), ct);
-            if (statements.Count == 0)
-                ctx.Warn($"No runtime statistics for {obj.FullName} in the plan cache or Query Store. Run it once, or get a plan with `tsqlinspect plan estimated --sql \"EXEC {obj.FullName} ...\"`.");
-
-            result["statements"] = FinalizeStatements(statements, obj.FullName, s.Database, findings);
-
-            if (!ctx.Get(noTables))
-            {
-                var tables = await BuildReferencedTablesAsync(s, p, findings, ct);
-                result["tables"] = tables;
-                ctx.Coverage.Collected("tables", rowCount: tables.Count, absenceMeaning: "NO_REFERENCED_USER_TABLES");
-            }
-            else
-            {
-                ctx.Coverage.NotRequested("tables", "Skipped via --no-tables.");
-            }
-
-            if (ctx.Get(noCode))
-            {
-                ctx.Coverage.NotRequested("codeChecks", "Skipped via --no-code.");
-            }
-            else if (definition is null)
-            {
-                ctx.Coverage.Unavailable("codeChecks", CoverageStatus.Unavailable, "DEFINITION_UNAVAILABLE", "VIEW DEFINITION");
-            }
-            else
-            {
-                var codeFindings = CodeSmells.Analyze(definition, s.Database, obj.FullName);
-                CorrelateCodeFindings(codeFindings, statements);
-                findings.AddRange(codeFindings);
-                ctx.Coverage.Collected("codeChecks", rowCount: codeFindings.Count);
-            }
-
-            result["coverage"] = ctx.Coverage.ToJson();
-            ctx.RowCount = statements.Count;
-            result["summary"] = FindingOutput.Summary(findings);
-            result["findings"] = FindingOutput.Array(ctx, findings);
-            FindingOutput.AddRules(ctx, noRules, result, findings);
-            return result;
-        });
+        cmd.Handle(async (ctx, ct) => await ExecuteAsync(
+            ctx,
+            ctx.Get(proc),
+            Math.Max(0, ctx.Get(topStatements)),
+            ctx.Get(noTables),
+            ctx.Get(noCode),
+            noRules,
+            window,
+            ct));
         return cmd;
+    }
+
+    private static async Task<JsonObject> ExecuteAsync(
+        CommandContext ctx,
+        string procInput,
+        int topStatementsCount,
+        bool skipTables,
+        bool skipCode,
+        Option<bool> noRules,
+        TimeWindow window,
+        CancellationToken ct)
+    {
+        var (from, to) = window.Resolve(ctx, "7d");
+        await using var s = await ctx.OpenAsync(ct);
+        var obj = await ObjectResolver.ResolveAsync(s, procInput, ct);
+        if (obj.TypeCode is not "P")
+        {
+            throw CliException.InvalidArgument($"'{obj.FullName}' is a {obj.Kind}, not a T-SQL stored procedure.",
+                obj.TypeCode is "U" or "V" ? "Use `tsqlinspect tune table` for tables." : "Use `tsqlinspect tune cache --object <name>` for other modules.");
+        }
+
+        var p = new Dictionary<string, object?> { ["@id"] = obj.ObjectId };
+        var metaSets = await s.QueryAllAsync($"""
+            SELECT OBJECT_DEFINITION(@id) AS definition;
+            {ParametersSql}
+            {ProcStatsSql}
+            SELECT name FROM sys.all_columns WHERE object_id = OBJECT_ID(N'sys.dm_exec_query_stats');
+            """, p, ct);
+
+        var (definition, lineStarts) = ExtractDefinitionAndCoverage(ctx, metaSets[0].Rows);
+        var findings = new List<Finding>();
+        var result = new JsonObject
+        {
+            ["procedure"] = obj.ToJson(),
+            ["definitionLines"] = lineStarts?.Count,
+            ["parameters"] = BuildParametersJson(metaSets[1].Rows),
+        };
+        PopulateProcStatsAndCoverage(ctx, result, metaSets[2].Rows.FirstOrDefault());
+
+        var cols = new HashSet<string>(metaSets[3].Rows.Select(r => r.Str("name")!), StringComparer.OrdinalIgnoreCase);
+        var rs = await s.QueryAsync(StatementSql.Stats(cols,
+            "qs.plan_handle IN (SELECT plan_handle FROM sys.dm_exec_procedure_stats WHERE database_id = DB_ID() AND object_id = @procId)",
+            "qs.total_worker_time", includeGlobalStats: false), new Dictionary<string, object?> { ["@top"] = 1000, ["@len"] = 300, ["@procId"] = obj.ObjectId }, ct);
+        ctx.Coverage.Collected("planCache", rowCount: rs.Rows.Count, absenceMeaning: "NO_MATCH_IN_CURRENT_CACHE",
+            note: "Cumulative statistics for statements currently in the plan cache.");
+
+        var qsRows = await LoadQueryStoreStatementsAsync(s, ctx, obj.ObjectId, from, to, ct);
+        var statements = BuildStatements(rs.Rows, qsRows, definition, v => ctx.Value(v));
+        await AttachStatementPlansAsync(s, ctx, statements, topStatementsCount, ct);
+        if (statements.Count == 0)
+            ctx.Warn($"No runtime statistics for {obj.FullName} in the plan cache or Query Store. Run it once, or get a plan with `tsqlinspect plan estimated --sql \"EXEC {obj.FullName} ...\"`.");
+
+        result["statements"] = FinalizeStatements(statements, obj.FullName, s.Database, findings);
+        await PopulateTablesSectionAsync(s, ctx, p, skipTables, result, findings, ct);
+        EvaluateCodeChecks(ctx, s.Database, obj.FullName, definition, skipCode, statements, findings);
+
+        result["coverage"] = ctx.Coverage.ToJson();
+        ctx.RowCount = statements.Count;
+        result["summary"] = FindingOutput.Summary(findings);
+        result["findings"] = FindingOutput.Array(ctx, findings);
+        FindingOutput.AddRules(ctx, noRules, result, findings);
+        return result;
+    }
+
+    private static (string? Definition, List<int>? LineStarts) ExtractDefinitionAndCoverage(CommandContext ctx, List<Row> rows)
+    {
+        var definition = rows.Count > 0 ? rows[0].Str("definition") : null;
+        if (definition is null)
+        {
+            ctx.Warn("The definition is not readable (encrypted or no VIEW DEFINITION): line numbers and code checks are unavailable.");
+            ctx.Coverage.Unavailable("definition", CoverageStatus.Unavailable, "ENCRYPTED_OR_NO_VIEW_DEFINITION", "VIEW DEFINITION");
+            return (null, null);
+        }
+        ctx.Coverage.Collected("definition", rowCount: 1);
+        return (definition, CodeSmells.LineStarts(definition));
+    }
+
+    private static void PopulateProcStatsAndCoverage(CommandContext ctx, JsonObject result, Row? procStats)
+    {
+        if (procStats is not null)
+        {
+            result["stats"] = BuildProcStatsJson(ctx, procStats);
+            ctx.Coverage.Collected("procStats", rowCount: 1, note: "Cumulative since plan was cached.",
+                extra: new JsonObject { ["cachedTime"] = ctx.Value(procStats.Get("cached_time")), ["lastExecutionTime"] = ctx.Value(procStats.Get("last_execution_time")) });
+        }
+        else
+        {
+            ctx.Coverage.Collected("procStats", rowCount: 0, absenceMeaning: "NO_MATCH_IN_CURRENT_CACHE", note: "Procedure currently has no cached plan in sys.dm_exec_procedure_stats.");
+        }
+    }
+
+    private static async Task PopulateTablesSectionAsync(
+        SqlSession s,
+        CommandContext ctx,
+        Dictionary<string, object?> p,
+        bool skipTables,
+        JsonObject result,
+        List<Finding> findings,
+        CancellationToken ct)
+    {
+        if (skipTables)
+        {
+            ctx.Coverage.NotRequested("tables", "Skipped via --no-tables.");
+            return;
+        }
+        var tables = await BuildReferencedTablesAsync(s, p, findings, ct);
+        result["tables"] = tables;
+        ctx.Coverage.Collected("tables", rowCount: tables.Count, absenceMeaning: "NO_REFERENCED_USER_TABLES");
+    }
+
+    private static void EvaluateCodeChecks(
+        CommandContext ctx,
+        string? database,
+        string fullName,
+        string? definition,
+        bool skipCode,
+        List<ProcStatement> statements,
+        List<Finding> findings)
+    {
+        if (skipCode)
+        {
+            ctx.Coverage.NotRequested("codeChecks", "Skipped via --no-code.");
+            return;
+        }
+        if (definition is null)
+        {
+            ctx.Coverage.Unavailable("codeChecks", CoverageStatus.Unavailable, "DEFINITION_UNAVAILABLE", "VIEW DEFINITION");
+            return;
+        }
+        var codeFindings = CodeSmells.Analyze(definition, database, fullName);
+        CorrelateCodeFindings(codeFindings, statements);
+        findings.AddRange(codeFindings);
+        ctx.Coverage.Collected("codeChecks", rowCount: codeFindings.Count);
     }
 
     private static JsonArray BuildParametersJson(IReadOnlyList<Row> rows) =>
@@ -373,52 +420,73 @@ internal static class TuneProcCommand
         {
             rank++;
             st.Rank = rank;
-            if (!seenKeys.Add(st.StatementKey))
-            {
-                st.StatementKey = st.QueryId is { } dupQid
-                    ? $"{st.StatementKey}:q{dupQid}"
-                    : $"{st.StatementKey}:r{rank}";
-                seenKeys.Add(st.StatementKey);
-            }
+            EnsureUniqueStatementKey(st, rank, seenKeys);
             st.Json.Insert(0, "statementKey", st.StatementKey);
             st.Json.Insert(0, "rank", rank);
 
-            var line = st.Json["line"]?.GetValue<int>();
-            var usedQsPlan = string.Equals(st.Json["plan"]?["source"]?.GetValue<string>(), "querystore", StringComparison.Ordinal);
-            var stmtNext = new List<NextAction>();
-            if (st.PlanHandle is not null && !st.CachePlanFailed)
-                stmtNext.Add(NextActions.PlanGet(st.PlanHandle, st.StartOffset, st.EndOffset, database));
-            if (st.QueryId is { } qid)
-                stmtNext.Add(NextActions.QueryStoreQuery(qid, database));
-            if (st.QueryStorePlanId is { } pid)
-                stmtNext.Add(NextActions.QueryStorePlan(pid, database));
-
-            // Plan age is reported once for the procedure (stats.cachedTime), not per statement.
-            st.Findings.RemoveAll(f => f.Id == "cache-plan-recently-created");
-            foreach (var f in st.Findings)
-            {
-                if (f.Target["database"] is null) f.At("database", database);
-                if (f.Target["object"] is null) f.At("object", procFullName);
-                // Keep ShowPlan statementId out of target so it is never confused with rank/statementKey (it is already in evidenceRefs).
-                f.Target.Remove("statementId");
-                f.At("line", line).At("statementKey", st.StatementKey).At("rank", rank).SkipRuleNext();
-                f.WithEvidenceRef($"statement:{st.StatementKey}");
-
-                if (st.QueryId is { } fQid && f.Id.StartsWith("qs-", StringComparison.Ordinal))
-                    f.Then(NextActions.QueryStoreQuery(fQid, database));
-                else if (usedQsPlan && st.QueryStorePlanId is { } qsPid && f.Id.StartsWith("plan-", StringComparison.Ordinal))
-                    f.Then(NextActions.QueryStorePlan(qsPid, database));
-                else if (st.PlanHandle is not null && !st.CachePlanFailed && (f.Id.StartsWith("plan-", StringComparison.Ordinal) || f.Id.StartsWith("cache-", StringComparison.Ordinal)))
-                    f.Then(NextActions.PlanGet(st.PlanHandle, st.StartOffset, st.EndOffset, database));
-                else if (st.QueryStorePlanId is { } fPid && f.Id.StartsWith("plan-", StringComparison.Ordinal))
-                    f.Then(NextActions.QueryStorePlan(fPid, database));
-            }
+            var stmtNext = BuildStatementNextActions(st, database);
+            FinalizeStatementFindings(st, rank, procFullName, database);
             st.Json["findingIds"] = Json.Strings(st.Findings.Select(f => f.Id).Distinct());
             if (stmtNext.Count > 0) st.Json["next"] = Json.Array(stmtNext.Select(a => (JsonNode?)a.ToJson()));
             findings.AddRange(st.Findings);
             stmtArray.Add(st.Json);
         }
         return stmtArray;
+    }
+
+    private static void EnsureUniqueStatementKey(ProcStatement st, int rank, HashSet<string> seenKeys)
+    {
+        if (seenKeys.Add(st.StatementKey)) return;
+        st.StatementKey = st.QueryId is { } dupQid
+            ? $"{st.StatementKey}:q{dupQid}"
+            : $"{st.StatementKey}:r{rank}";
+        seenKeys.Add(st.StatementKey);
+    }
+
+    private static List<NextAction> BuildStatementNextActions(ProcStatement st, string? database)
+    {
+        var next = new List<NextAction>();
+        if (st.PlanHandle is not null && !st.CachePlanFailed)
+            next.Add(NextActions.PlanGet(st.PlanHandle, st.StartOffset, st.EndOffset, database));
+        if (st.QueryId is { } qid)
+            next.Add(NextActions.QueryStoreQuery(qid, database));
+        if (st.QueryStorePlanId is { } pid)
+            next.Add(NextActions.QueryStorePlan(pid, database));
+        return next;
+    }
+
+    private static void FinalizeStatementFindings(ProcStatement st, int rank, string procFullName, string? database)
+    {
+        var line = st.Json["line"]?.GetValue<int>();
+        var usedQsPlan = string.Equals(st.Json["plan"]?["source"]?.GetValue<string>(), "querystore", StringComparison.Ordinal);
+
+        // Plan age is reported once for the procedure (stats.cachedTime), not per statement.
+        st.Findings.RemoveAll(f => f.Id == "cache-plan-recently-created");
+        foreach (var f in st.Findings)
+        {
+            if (f.Target["database"] is null) f.At("database", database);
+            if (f.Target["object"] is null) f.At("object", procFullName);
+            // Keep ShowPlan statementId out of target so it is never confused with rank/statementKey (it is already in evidenceRefs).
+            f.Target.Remove("statementId");
+            f.At("line", line).At("statementKey", st.StatementKey).At("rank", rank).SkipRuleNext();
+            f.WithEvidenceRef($"statement:{st.StatementKey}");
+
+            if (ResolveFindingNextAction(st, f, usedQsPlan, database) is { } action)
+                f.Then(action);
+        }
+    }
+
+    private static NextAction? ResolveFindingNextAction(ProcStatement st, Finding f, bool usedQsPlan, string? database)
+    {
+        if (st.QueryId is { } fQid && f.Id.StartsWith("qs-", StringComparison.Ordinal))
+            return NextActions.QueryStoreQuery(fQid, database);
+        if (usedQsPlan && st.QueryStorePlanId is { } qsPid && f.Id.StartsWith("plan-", StringComparison.Ordinal))
+            return NextActions.QueryStorePlan(qsPid, database);
+        if (st.PlanHandle is not null && !st.CachePlanFailed && (f.Id.StartsWith("plan-", StringComparison.Ordinal) || f.Id.StartsWith("cache-", StringComparison.Ordinal)))
+            return NextActions.PlanGet(st.PlanHandle, st.StartOffset, st.EndOffset, database);
+        if (st.QueryStorePlanId is { } fPid && f.Id.StartsWith("plan-", StringComparison.Ordinal))
+            return NextActions.QueryStorePlan(fPid, database);
+        return null;
     }
 
     private static readonly Dictionary<string, string[]> MatchingPlanRules = new(StringComparer.OrdinalIgnoreCase)
@@ -528,12 +596,25 @@ internal static class TuneProcCommand
     internal static List<ProcStatement> BuildStatements(IReadOnlyList<Row> cacheRows, IReadOnlyList<Row> qsRows, string? definition, Func<object?, JsonNode?> formatValue)
     {
         var lineStarts = definition is null ? null : CodeSmells.LineStarts(definition);
-        int? LineAt(int? byteOffset) => lineStarts is null || byteOffset is null ? null
+        var list = new List<ProcStatement>();
+        var cachedByOffset = AddCacheStatements(cacheRows, definition, lineStarts, formatValue, list);
+        MergeQueryStoreStatements(qsRows, definition, lineStarts, formatValue, list, cachedByOffset);
+        return [.. list.OrderByDescending(x => x.SortCpuMs).ThenByDescending(x => x.SortDurationMs).ThenBy(x => x.StartOffset)];
+    }
+
+    private static int? LineAt(string? definition, List<int>? lineStarts, int? byteOffset) =>
+        lineStarts is null || byteOffset is null ? null
             : CodeSmells.LineOf(lineStarts, Math.Clamp(byteOffset.Value / 2, 0, definition!.Length));
 
+    private static Dictionary<int, ProcStatement> AddCacheStatements(
+        IReadOnlyList<Row> cacheRows,
+        string? definition,
+        List<int>? lineStarts,
+        Func<object?, JsonNode?> formatValue,
+        List<ProcStatement> list)
+    {
         var totalCpu = cacheRows.Sum(r => r.DblN("total_cpu_ms") ?? 0);
         var totalDuration = cacheRows.Sum(r => r.DblN("total_duration_ms") ?? 0);
-        var list = new List<ProcStatement>();
         var cachedByOffset = new Dictionary<int, ProcStatement>();
 
         foreach (var group in cacheRows.GroupBy(r => r.IntN("statement_start_offset") ?? 0))
@@ -552,8 +633,8 @@ internal static class TuneProcCommand
             {
                 ["startOffset"] = start,
                 ["endOffset"] = end,
-                ["line"] = LineAt(start),
-                ["endLine"] = end < 0 ? lineStarts?.Count : LineAt(end),
+                ["line"] = LineAt(definition, lineStarts, start),
+                ["endLine"] = end < 0 ? lineStarts?.Count : LineAt(definition, lineStarts, end),
                 ["source"] = "cache",
             };
             if (handle is not null) o["planHandle"] = handle;
@@ -563,30 +644,23 @@ internal static class TuneProcCommand
             list.Add(st);
             cachedByOffset[start] = st;
         }
+        return cachedByOffset;
+    }
 
+    private static void MergeQueryStoreStatements(
+        IReadOnlyList<Row> qsRows,
+        string? definition,
+        List<int>? lineStarts,
+        Func<object?, JsonNode?> formatValue,
+        List<ProcStatement> list,
+        Dictionary<int, ProcStatement> cachedByOffset)
+    {
         foreach (var q in qsRows)
         {
             var start = q.IntN("offset_start") ?? 0;
             var end = q.IntN("offset_end") ?? -1;
             var queryId = q.LongN("query_id")!.Value;
-            var recent = q.DblN("recent_avg_duration_ms");
-            var history = q.DblN("history_avg_duration_ms");
-            double? ratio = recent is not null && history is > 0 ? recent / history : null;
-            var executions = q.LongN("executions") ?? 0;
-            var totalQsCpu = q.DblN("total_cpu_ms") ?? (q.DblN("avg_cpu_ms") ?? 0) * executions;
-            var totalQsDuration = q.DblN("total_duration_ms") ?? (q.DblN("avg_duration_ms") ?? 0) * executions;
-            var qsJson = new JsonObject { ["queryId"] = queryId }
-                .Num("planCount", q.IntN("plan_count")).Num("executions", q.LongN("executions"))
-                .Num("avgDurationMs", q.DblN("avg_duration_ms")).Num("maxDurationMs", q.DblN("max_duration_ms"))
-                .Num("avgCpuMs", q.DblN("avg_cpu_ms")).Num("avgLogicalReads", q.DblN("avg_logical_reads"))
-                .Num("recentAvgDurationMs", recent).Num("historyAvgDurationMs", history).Num("regressionRatio", ratio)
-                .Num("forcedPlans", q.IntN("forced_plans"));
-            var qsFindings = new List<Finding>();
-            if (q.IntN("plan_count") is > 1)
-                qsFindings.Add(new Finding("qs-plan-variation").At("queryId", queryId).Metric("planCount", q.IntN("plan_count")));
-            if (ratio >= 2 && q.LongN("recent_executions") >= 2 && q.LongN("history_executions") >= 2)
-                qsFindings.Add(new Finding("qs-regressed").At("queryId", queryId).Metric("recentAvgDurationMs", recent)
-                    .Metric("historyAvgDurationMs", history).Metric("regressionRatio", ratio));
+            var (qsJson, qsFindings, totalQsCpu, totalQsDuration) = BuildQueryStoreStatementDetails(q, queryId);
 
             if (cachedByOffset.TryGetValue(start, out var st) && st.Json["queryStore"] is null)
             {
@@ -601,8 +675,8 @@ internal static class TuneProcCommand
                 {
                     ["startOffset"] = start,
                     ["endOffset"] = end,
-                    ["line"] = LineAt(start),
-                    ["endLine"] = end >= 0 ? LineAt(end) : lineStarts?.Count,
+                    ["line"] = LineAt(definition, lineStarts, start),
+                    ["endLine"] = end >= 0 ? LineAt(definition, lineStarts, end) : lineStarts?.Count,
                     ["source"] = "querystore",
                     ["text"] = formatValue(definition is null ? null : StatementText(definition, start, end)),
                     ["queryStore"] = qsJson,
@@ -610,8 +684,34 @@ internal static class TuneProcCommand
                 list.Add(new ProcStatement(start, end, null, queryId, o, qsFindings, totalQsCpu, totalQsDuration));
             }
         }
+    }
 
-        return [.. list.OrderByDescending(x => x.SortCpuMs).ThenByDescending(x => x.SortDurationMs).ThenBy(x => x.StartOffset)];
+    private static (JsonObject Json, List<Finding> Findings, double TotalCpu, double TotalDuration) BuildQueryStoreStatementDetails(
+        Row q,
+        long queryId)
+    {
+        var recent = q.DblN("recent_avg_duration_ms");
+        var history = q.DblN("history_avg_duration_ms");
+        double? ratio = recent is not null && history is > 0 ? recent / history : null;
+        var executions = q.LongN("executions") ?? 0;
+        var totalQsCpu = q.DblN("total_cpu_ms") ?? (q.DblN("avg_cpu_ms") ?? 0) * executions;
+        var totalQsDuration = q.DblN("total_duration_ms") ?? (q.DblN("avg_duration_ms") ?? 0) * executions;
+
+        var qsJson = new JsonObject { ["queryId"] = queryId }
+            .Num("planCount", q.IntN("plan_count")).Num("executions", q.LongN("executions"))
+            .Num("avgDurationMs", q.DblN("avg_duration_ms")).Num("maxDurationMs", q.DblN("max_duration_ms"))
+            .Num("avgCpuMs", q.DblN("avg_cpu_ms")).Num("avgLogicalReads", q.DblN("avg_logical_reads"))
+            .Num("recentAvgDurationMs", recent).Num("historyAvgDurationMs", history).Num("regressionRatio", ratio)
+            .Num("forcedPlans", q.IntN("forced_plans"));
+        var qsFindings = new List<Finding>();
+        if (q.IntN("plan_count") is > 1)
+            qsFindings.Add(new Finding("qs-plan-variation").At("queryId", queryId).Metric("planCount", q.IntN("plan_count")));
+        if (ratio >= 2 && q.LongN("recent_executions") >= 2 && q.LongN("history_executions") >= 2)
+        {
+            qsFindings.Add(new Finding("qs-regressed").At("queryId", queryId).Metric("recentAvgDurationMs", recent)
+                .Metric("historyAvgDurationMs", history).Metric("regressionRatio", ratio));
+        }
+        return (qsJson, qsFindings, totalQsCpu, totalQsDuration);
     }
 
     /// <summary>Statement text from byte offsets (statement_end_offset -1 = to the end).</summary>

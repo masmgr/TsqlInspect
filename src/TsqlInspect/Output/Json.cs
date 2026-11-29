@@ -37,39 +37,44 @@ public static class Json
         {
             case null or DBNull:
                 return null;
-            case System.Data.SqlTypes.SqlDecimal number:
-                return JsonNode.Parse(number.ToString());
             case JsonNode n:
                 return n;
             case string s:
                 return JsonValue.Create(truncate is null ? s : truncate(s));
-            case bool b:
-                return JsonValue.Create(b);
-            case byte v: return JsonValue.Create(v);
-            case short v: return JsonValue.Create(v);
-            case int v: return JsonValue.Create(v);
-            case long v: return JsonValue.Create(v);
-            // Normalize scale so 2.015000000000000000 becomes 2.015 (fewer tokens, same value).
-            case decimal v: return JsonValue.Create(v / 1.000000000000000000000000000000000m);
-            case double v: return double.IsFinite(v) ? JsonValue.Create(v) : JsonValue.Create(v.ToString(CultureInfo.InvariantCulture));
-            case float v: return float.IsFinite(v) ? JsonValue.Create(v) : JsonValue.Create(v.ToString(CultureInfo.InvariantCulture));
-            case DateTime dt:
-                return JsonValue.Create(dt.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture));
-            case DateTimeOffset dto:
-                return JsonValue.Create(dto.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz", CultureInfo.InvariantCulture));
-            case TimeSpan ts:
-                return JsonValue.Create(ts.ToString("c", CultureInfo.InvariantCulture));
-            case Guid g:
-                return JsonValue.Create(g.ToString());
             case byte[] bytes:
                 var hex = "0x" + Convert.ToHexString(bytes);
                 return JsonValue.Create(truncate is null ? hex : truncate(hex));
             case IEnumerable<string> strings:
                 return new JsonArray([.. strings.Select(x => (JsonNode?)JsonValue.Create(x))]);
             default:
+                if (TryConvertScalar(value, out var node))
+                    return node;
                 var text = Convert.ToString(value, CultureInfo.InvariantCulture) ?? "";
                 return JsonValue.Create(truncate is null ? text : truncate(text));
         }
+    }
+
+    private static bool TryConvertScalar(object value, out JsonNode? node)
+    {
+        node = value switch
+        {
+            System.Data.SqlTypes.SqlDecimal number => JsonNode.Parse(number.ToString()),
+            bool b => JsonValue.Create(b),
+            byte v => JsonValue.Create(v),
+            short v => JsonValue.Create(v),
+            int v => JsonValue.Create(v),
+            long v => JsonValue.Create(v),
+            // Normalize scale so 2.015000000000000000 becomes 2.015 (fewer tokens, same value).
+            decimal v => JsonValue.Create(v / 1.000000000000000000000000000000000m),
+            double v => double.IsFinite(v) ? JsonValue.Create(v) : JsonValue.Create(v.ToString(CultureInfo.InvariantCulture)),
+            float v => float.IsFinite(v) ? JsonValue.Create(v) : JsonValue.Create(v.ToString(CultureInfo.InvariantCulture)),
+            DateTime dt => JsonValue.Create(dt.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture)),
+            DateTimeOffset dto => JsonValue.Create(dto.ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFFzzz", CultureInfo.InvariantCulture)),
+            TimeSpan ts => JsonValue.Create(ts.ToString("c", CultureInfo.InvariantCulture)),
+            Guid g => JsonValue.Create(g.ToString()),
+            _ => null,
+        };
+        return node is not null;
     }
 
     /// <summary>Copies (deep clones) every member of <paramref name="source"/> into <paramref name="target"/>, overwriting existing keys.</summary>

@@ -75,7 +75,20 @@ public static class SnapshotAnalyzer
         var list = new List<Finding>();
         var seconds = Math.Max(1, s.Seconds);
 
-        // Waits.
+        AnalyzeWaits(s, seconds, list);
+        AnalyzeCounters(s, list);
+        AnalyzeFileIo(s, list);
+        AnalyzeRequests(s, list);
+
+        if (s.Server.GrantsWaiting > 0)
+            list.Add(new Finding("memory-grants-pending").Fact("scope", "sample").Metric("grantsWaiting", s.Server.GrantsWaiting).Metric("grantsGranted", s.Server.GrantsGranted));
+
+        AddTopWaitFinding(s, list);
+        return list;
+    }
+
+    private static void AnalyzeWaits(SnapshotInput s, int seconds, List<Finding> list)
+    {
         var totalWait = s.Waits.Sum(w => w.WaitMs);
         var totalSignal = s.Waits.Sum(w => w.SignalMs);
         foreach (var w in s.Waits.Where(w => PoisonWaits.Contains(w.WaitType) && w.WaitMs > 0))
@@ -89,63 +102,81 @@ public static class SnapshotAnalyzer
             list.Add(new Finding("signal-wait-pressure").Fact("scope", "sample").Metric("signalWaitPct", signalPct).Metric("waitMsPerSec", waitsPerSec));
         if (s.Server.AvgRunnableTasks >= RunnableTasksPerScheduler)
             list.Add(new Finding("cpu-runnable-tasks").Fact("scope", "sample").Metric("avgRunnableTasks", s.Server.AvgRunnableTasks));
-
         if (s.Server.SqlCpuPct >= HighCpuPct)
+        {
             list.Add(new Finding("cpu-high").Fact("scope", "sample").Metric("sqlCpuPct", s.Server.SqlCpuPct)
                 .Metric("otherCpuPct", s.Server.IdlePct is { } idle ? Math.Max(0, 100 - idle - s.Server.SqlCpuPct!.Value) : null));
+        }
+    }
 
-        // Counters.
+    private static void AnalyzeCounters(SnapshotInput s, List<Finding> list)
+    {
         var batches = Counter(s, "Batch Requests/sec");
         var compiles = Counter(s, "SQL Compilations/sec");
         var recompiles = Counter(s, "SQL Re-Compilations/sec");
         if (batches >= MinBatchRequestsPerSec && compiles is { } c && c >= batches * CompilationsPctOfBatches / 100)
+        {
             list.Add(new Finding("snapshot-high-compilations").Metric("compilationsPerSec", c).Metric("batchRequestsPerSec", batches)
                 .Metric("compilationsPctOfBatches", 100 * c / batches!.Value));
+        }
         if (recompiles is { } r && r >= 1 && compiles is > 0 && r >= compiles.Value * RecompilationsPctOfCompilations / 100)
+        {
             list.Add(new Finding("snapshot-high-recompilations").Metric("recompilationsPerSec", r).Metric("compilationsPerSec", compiles)
                 .Metric("recompilationsPctOfCompilations", 100 * r / compiles.Value));
+        }
         if (s.Counters.FirstOrDefault(x => x.Name.Equals("Number of Deadlocks/sec", StringComparison.OrdinalIgnoreCase)) is { } dl && dl.After > dl.Before)
+        {
             list.Add(new Finding("deadlocks").WithPriority(50).Fact("scope", "sample").Metric("deadlocks", dl.After - dl.Before)
                 .SkipRuleNext().Then("tsqlinspect xe deadlocks --since 1h"));
+        }
+    }
 
-        // File I/O.
+    private static void AnalyzeFileIo(SnapshotInput s, List<Finding> list)
+    {
         foreach (var f in s.Files)
         {
             double? avgRead = f.Reads >= SlowIoMinOps ? f.ReadStallMs / (double)f.Reads : null;
             double? avgWrite = f.Writes >= SlowIoMinOps ? f.WriteStallMs / (double)f.Writes : null;
             if (avgRead >= SlowIoMs || avgWrite >= SlowIoMs)
+            {
                 list.Add(new Finding("slow-file-io").WithPriority(50).At("database", f.Database).At("file", f.File)
                     .Fact("type", f.Type).Fact("scope", "sample")
                     .Metric("avgReadMs", avgRead).Metric("avgWriteMs", avgWrite).Metric("reads", f.Reads).Metric("writes", f.Writes)
                     .SkipRuleNext().Then("tsqlinspect sys run file-io"));
+            }
         }
+    }
 
-        // Requests.
+    private static void AnalyzeRequests(SnapshotInput s, List<Finding> list)
+    {
         foreach (var q in s.Requests.Where(q => q.BlockingSessionId > 0 && q.WaitMs >= BlockingWaitMs).OrderByDescending(q => q.WaitMs).Take(10))
+        {
             list.Add(new Finding("snapshot-blocking").At("sessionId", q.SessionId).At("database", q.Database).At("waitType", q.WaitType)
                 .Metric("blockedMs", q.WaitMs).Metric("blockingSessionId", q.BlockingSessionId).WithEvidence(q.Text));
+        }
         foreach (var q in s.Requests.Where(q => IsMaintenance(q.Command)))
+        {
             list.Add(new Finding("snapshot-maintenance-running").At("sessionId", q.SessionId).At("database", q.Database).Fact("command", q.Command)
                 .Metric("elapsedMs", q.ElapsedMs).Metric("percentComplete", q.PercentComplete));
+        }
         foreach (var q in s.Requests.Where(q => q.ElapsedMs >= LongQueryMs && q.BlockingSessionId == 0 && !IsMaintenance(q.Command)
                                                 && q.Command is not ("WAITFOR" or "TASK MANAGER") && q.WaitType != "WAITFOR")
                                     .OrderByDescending(q => q.ElapsedMs).Take(10))
+        {
             list.Add(new Finding("snapshot-long-query").At("sessionId", q.SessionId).At("database", q.Database).At("planHandle", q.PlanHandle)
                 .Metric("elapsedMs", q.ElapsedMs).Metric("cpuMsInSample", q.CpuMsInSample).Metric("readsInSample", q.ReadsInSample)
                 .Fact("waitType", q.WaitType).WithEvidence(q.Text));
-
-        if (s.Server.GrantsWaiting > 0)
-            list.Add(new Finding("memory-grants-pending").Fact("scope", "sample").Metric("grantsWaiting", s.Server.GrantsWaiting).Metric("grantsGranted", s.Server.GrantsGranted));
-
-        var top = Categories(s).FirstOrDefault();
-        if (top.Category is not null && top.WaitMsPerSec > 0)
-        {
-            var f = new Finding("snapshot-top-wait").At("waitType", top.TopWaitType).Fact("category", top.Category.Name).Fact("meaning", top.Category.Meaning)
-                .Metric("waitMsPerSec", top.WaitMsPerSec).Metric("pctOfWaits", top.Pct);
-            foreach (var n in top.Category.Next) f.Then(n);
-            list.Add(f);
         }
-        return list;
+    }
+
+    private static void AddTopWaitFinding(SnapshotInput s, List<Finding> list)
+    {
+        var top = Categories(s).FirstOrDefault();
+        if (top.Category is null || top.WaitMsPerSec <= 0) return;
+        var f = new Finding("snapshot-top-wait").At("waitType", top.TopWaitType).Fact("category", top.Category.Name).Fact("meaning", top.Category.Meaning)
+            .Metric("waitMsPerSec", top.WaitMsPerSec).Metric("pctOfWaits", top.Pct);
+        foreach (var n in top.Category.Next) f.Then(n);
+        list.Add(f);
     }
 
     public static List<(WaitCategory Category, double WaitMsPerSec, double Pct, string TopWaitType)> Categories(SnapshotInput s)

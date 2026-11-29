@@ -242,76 +242,86 @@ public static class XeCommands
                 "Use `tsqlinspect xe read system_health --event <name>` for the full events.",
             ],
         });
-        cmd.Handle(async (ctx, ct) =>
-        {
-            var (from, to) = src.Window.Resolve(ctx);
-            var max = Math.Max(1, ctx.Get(top));
-            await using var s = await ctx.OpenAsync(ct);
-            var (_, r) = await ReadPreferFileAsync(ctx, s, SystemHealth, src, new XeFilter([], from, to, null), 0, ct);
-            var events = r.Events;
-            ctx.TotalCount = events.Count;
-
-            var components = events.Where(e => e.Name == "sp_server_diagnostics_component_result").ToList();
-            var latest = components.GroupBy(e => XeEventParser.DataText(e, "component") ?? "?")
-                .Select(g => g.First()) // newest first already
-                .OrderBy(e => XeEventParser.DataText(e, "component"));
-            var issues = components.Where(e => !string.Equals(XeEventParser.DataText(e, "state"), "clean", StringComparison.OrdinalIgnoreCase)).ToList();
-
-            var errors = events.Where(e => e.Name == "error_reported").ToList();
-            var waits = events.Where(e => e.Name is "wait_info" or "wait_info_external")
-                .GroupBy(e => XeEventParser.DataText(e, "wait_type") ?? "?")
-                .Select(g => new
-                {
-                    WaitType = g.Key,
-                    Count = g.Count(),
-                    Max = g.Max(e => Long(XeEventParser.DataText(e, "duration"))),
-                    Total = g.Sum(e => Long(XeEventParser.DataText(e, "duration"))),
-                    Last = g.First().Timestamp,
-                })
-                .OrderByDescending(x => x.Total).ToList();
-            var ringEvents = events.Where(e => e.Name.EndsWith("_ring_buffer_recorded", StringComparison.Ordinal) || e.Name.StartsWith("scheduler_monitor", StringComparison.Ordinal))
-                .GroupBy(e => e.Name).Select(g => new { Event = g.Key, Count = g.Count(), Last = g.First().Timestamp }).OrderByDescending(x => x.Count).ToList();
-
-            if (issues.Count > max) ctx.MarkTruncated($"componentIssues: returned {max} of {issues.Count} (use --top)");
-            if (errors.Count > max) ctx.MarkTruncated($"errors: returned {max} of {errors.Count} (use --top)");
-
-            return new JsonObject
-            {
-                ["target"] = r.Target,
-                ["source"] = r.Source,
-                ["window"] = TimeWindow.ToJson(ctx, from, to),
-                ["eventCounts"] = new JsonObject(events.GroupBy(e => e.Name).OrderByDescending(g => g.Count())
-                    .Select(g => KeyValuePair.Create(g.Key, (JsonNode?)JsonValue.Create(g.Count())))),
-                ["components"] = Json.Array(latest.Select(e => (JsonNode?)Component(ctx, e))),
-                ["componentIssues"] = Json.Array(issues.Take(max).Select(e => (JsonNode?)Component(ctx, e))),
-                ["errors"] = Json.Array(errors.Take(max).Select(e => (JsonNode?)new JsonObject
-                {
-                    ["timestamp"] = Ts(e.Timestamp),
-                    ["errorNumber"] = LongN(XeEventParser.DataText(e, "error_number")),
-                    ["severity"] = LongN(XeEventParser.DataText(e, "severity")),
-                    ["state"] = LongN(XeEventParser.DataText(e, "state")),
-                    ["message"] = ctx.Truncate(XeEventParser.DataText(e, "message") ?? ""),
-                    ["sessionId"] = LongN(Action(e, "session_id")),
-                    ["databaseName"] = Action(e, "database_name"),
-                })),
-                ["longWaits"] = Json.Array(waits.Take(max).Select(w => (JsonNode?)new JsonObject
-                {
-                    ["waitType"] = w.WaitType,
-                    ["count"] = w.Count,
-                    ["maxDurationMs"] = w.Max,
-                    ["totalDurationMs"] = w.Total,
-                    ["last"] = Ts(w.Last),
-                })),
-                ["ringBufferEvents"] = Json.Array(ringEvents.Select(x => (JsonNode?)new JsonObject
-                {
-                    ["event"] = x.Event,
-                    ["count"] = x.Count,
-                    ["last"] = Ts(x.Last),
-                })),
-                ["deadlockCount"] = events.Count(e => e.Name == "xml_deadlock_report"),
-            };
-        });
+        cmd.Handle(async (ctx, ct) => await ExecuteHealthAsync(ctx, src, Math.Max(1, ctx.Get(top)), ct));
         return cmd;
+    }
+
+    private static async Task<JsonObject> ExecuteHealthAsync(CommandContext ctx, SourceOptions src, int max, CancellationToken ct)
+    {
+        var (from, to) = src.Window.Resolve(ctx);
+        await using var s = await ctx.OpenAsync(ct);
+        var (_, r) = await ReadPreferFileAsync(ctx, s, SystemHealth, src, new XeFilter([], from, to, null), 0, ct);
+        ctx.TotalCount = r.Events.Count;
+        return BuildHealthResultJson(ctx, r, from, to, max);
+    }
+
+    private static JsonObject BuildHealthResultJson(
+        CommandContext ctx,
+        XeReadResult r,
+        DateTimeOffset from,
+        DateTimeOffset to,
+        int max)
+    {
+        var events = r.Events;
+        var components = events.Where(e => e.Name == "sp_server_diagnostics_component_result").ToList();
+        var latest = components.GroupBy(e => XeEventParser.DataText(e, "component") ?? "?")
+            .Select(g => g.First()) // newest first already
+            .OrderBy(e => XeEventParser.DataText(e, "component"));
+        var issues = components.Where(e => !string.Equals(XeEventParser.DataText(e, "state"), "clean", StringComparison.OrdinalIgnoreCase)).ToList();
+
+        var errors = events.Where(e => e.Name == "error_reported").ToList();
+        var waits = events.Where(e => e.Name is "wait_info" or "wait_info_external")
+            .GroupBy(e => XeEventParser.DataText(e, "wait_type") ?? "?")
+            .Select(g => new
+            {
+                WaitType = g.Key,
+                Count = g.Count(),
+                Max = g.Max(e => Long(XeEventParser.DataText(e, "duration"))),
+                Total = g.Sum(e => Long(XeEventParser.DataText(e, "duration"))),
+                Last = g.First().Timestamp,
+            })
+            .OrderByDescending(x => x.Total).ToList();
+        var ringEvents = events.Where(e => e.Name.EndsWith("_ring_buffer_recorded", StringComparison.Ordinal) || e.Name.StartsWith("scheduler_monitor", StringComparison.Ordinal))
+            .GroupBy(e => e.Name).Select(g => new { Event = g.Key, Count = g.Count(), Last = g.First().Timestamp }).OrderByDescending(x => x.Count).ToList();
+
+        if (issues.Count > max) ctx.MarkTruncated($"componentIssues: returned {max} of {issues.Count} (use --top)");
+        if (errors.Count > max) ctx.MarkTruncated($"errors: returned {max} of {errors.Count} (use --top)");
+
+        return new JsonObject
+        {
+            ["target"] = r.Target,
+            ["source"] = r.Source,
+            ["window"] = TimeWindow.ToJson(ctx, from, to),
+            ["eventCounts"] = new JsonObject(events.GroupBy(e => e.Name).OrderByDescending(g => g.Count())
+                .Select(g => KeyValuePair.Create(g.Key, (JsonNode?)JsonValue.Create(g.Count())))),
+            ["components"] = Json.Array(latest.Select(e => (JsonNode?)Component(ctx, e))),
+            ["componentIssues"] = Json.Array(issues.Take(max).Select(e => (JsonNode?)Component(ctx, e))),
+            ["errors"] = Json.Array(errors.Take(max).Select(e => (JsonNode?)new JsonObject
+            {
+                ["timestamp"] = Ts(e.Timestamp),
+                ["errorNumber"] = LongN(XeEventParser.DataText(e, "error_number")),
+                ["severity"] = LongN(XeEventParser.DataText(e, "severity")),
+                ["state"] = LongN(XeEventParser.DataText(e, "state")),
+                ["message"] = ctx.Truncate(XeEventParser.DataText(e, "message") ?? ""),
+                ["sessionId"] = LongN(Action(e, "session_id")),
+                ["databaseName"] = Action(e, "database_name"),
+            })),
+            ["longWaits"] = Json.Array(waits.Take(max).Select(w => (JsonNode?)new JsonObject
+            {
+                ["waitType"] = w.WaitType,
+                ["count"] = w.Count,
+                ["maxDurationMs"] = w.Max,
+                ["totalDurationMs"] = w.Total,
+                ["last"] = Ts(w.Last),
+            })),
+            ["ringBufferEvents"] = Json.Array(ringEvents.Select(x => (JsonNode?)new JsonObject
+            {
+                ["event"] = x.Event,
+                ["count"] = x.Count,
+                ["last"] = Ts(x.Last),
+            })),
+            ["deadlockCount"] = events.Count(e => e.Name == "xml_deadlock_report"),
+        };
     }
 
     private static JsonObject Component(CommandContext ctx, XeEvent e) => new()

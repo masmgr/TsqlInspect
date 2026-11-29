@@ -107,101 +107,73 @@ internal static class TuneTableCommand
                 "Fragmentation thresholds follow Ola Hallengren's IndexOptimize defaults (reorganize >= 5%, rebuild >= 30%, >= 1000 pages).",
             ],
         });
-        cmd.Handle(async (ctx, ct) =>
-        {
-            await using var s = await ctx.OpenAsync(ct);
-            var obj = await ObjectResolver.ResolveAsync(s, ctx.Get(table), ct);
-            if (obj.TypeCode is not ("U" or "V"))
-                throw CliException.InvalidArgument($"'{obj.FullName}' is a {obj.Kind}, not a table.", "Pass a table (or indexed view). For procedures use `tsqlinspect tune proc`.");
-            var p = new Dictionary<string, object?> { ["@id"] = obj.ObjectId };
-            var sql = Sql.Replace("{PERSISTED}", s.MajorVersion >= 14 ? "sp.persisted_sample_percent" : "NULL");
-            var sets = await s.QueryAllAsync(sql, p, ct);
-            Dictionary<int, Row> frag = [];
-            if (ctx.Get(fragmentation))
-                frag = (await s.RowsAsync(FragmentationSql, p, ct)).ToDictionary(r => r.Int("index_id"));
-
-            var inv = Build(sets, frag, obj.FullName, s.MajorVersion);
-            var findings = TableDiagnostics.Analyze(inv);
-            var context = sets[0].Rows.FirstOrDefault();
-            ctx.RowCount = inv.Indexes.Count;
-
-            var result = new JsonObject
-            {
-                ["table"] = obj.FullName,
-                ["context"] = new JsonObject
-                {
-                    ["rows"] = inv.Rows,
-                    ["sizeMb"] = inv.SizeMb,
-                    ["uptimeHours"] = inv.UptimeHours,
-                    ["createDate"] = ctx.Value(context?.Get("create_date")),
-                    ["modifyDate"] = ctx.Value(context?.Get("modify_date")),
-                    ["usageNote"] = "usage/operational counters are since the last restart or metadata eviction",
-                },
-                ["indexes"] = Json.Array(inv.Indexes.Select(i => (JsonNode?)IndexJson(ctx, i))),
-                ["missingIndexes"] = Json.Array(inv.MissingIndexes.Select(m => (JsonNode?)MissingJson(inv, m))),
-                ["statistics"] = Json.Array(inv.Statistics.Select(st => (JsonNode?)StatJson(ctx, st))),
-                ["foreignKeys"] = Json.Array(inv.ForeignKeys.Select(fk => (JsonNode?)new JsonObject
-                {
-                    ["name"] = fk.Name,
-                    ["references"] = fk.ReferencedTable,
-                    ["columns"] = Json.Strings(fk.Columns),
-                    ["indexed"] = !findings.Any(f => f.Id == "index-fk-not-indexed" && f.Facts["foreignKey"]?.GetValue<string>() == fk.Name),
-                })),
-                ["summary"] = FindingOutput.Summary(findings),
-                ["findings"] = FindingOutput.Array(ctx, findings),
-            };
-            FindingOutput.AddRules(ctx, noRules, result, findings);
-            return result;
-        });
+        cmd.Handle(async (ctx, ct) => await ExecuteAsync(ctx, ctx.Get(table), ctx.Get(fragmentation), noRules, ct));
         return cmd;
     }
+
+    private static async Task<JsonObject> ExecuteAsync(
+        CommandContext ctx,
+        string tableInput,
+        bool includeFragmentation,
+        Option<bool> noRules,
+        CancellationToken ct)
+    {
+        await using var s = await ctx.OpenAsync(ct);
+        var obj = await ObjectResolver.ResolveAsync(s, tableInput, ct);
+        if (obj.TypeCode is not ("U" or "V"))
+            throw CliException.InvalidArgument($"'{obj.FullName}' is a {obj.Kind}, not a table.", "Pass a table (or indexed view). For procedures use `tsqlinspect tune proc`.");
+
+        var p = new Dictionary<string, object?> { ["@id"] = obj.ObjectId };
+        var sql = Sql.Replace("{PERSISTED}", s.MajorVersion >= 14 ? "sp.persisted_sample_percent" : "NULL");
+        var sets = await s.QueryAllAsync(sql, p, ct);
+        Dictionary<int, Row> frag = includeFragmentation
+            ? (await s.RowsAsync(FragmentationSql, p, ct)).ToDictionary(r => r.Int("index_id"))
+            : [];
+
+        var inv = Build(sets, frag, obj.FullName, s.MajorVersion);
+        var findings = TableDiagnostics.Analyze(inv);
+        ctx.RowCount = inv.Indexes.Count;
+
+        var result = BuildResultJson(ctx, obj.FullName, inv, sets[0].Rows.FirstOrDefault(), findings);
+        FindingOutput.AddRules(ctx, noRules, result, findings);
+        return result;
+    }
+
+    private static JsonObject BuildResultJson(
+        CommandContext ctx,
+        string fullName,
+        TableInventory inv,
+        Row? context,
+        List<Finding> findings) => new()
+        {
+            ["table"] = fullName,
+            ["context"] = new JsonObject
+            {
+                ["rows"] = inv.Rows,
+                ["sizeMb"] = inv.SizeMb,
+                ["uptimeHours"] = inv.UptimeHours,
+                ["createDate"] = ctx.Value(context?.Get("create_date")),
+                ["modifyDate"] = ctx.Value(context?.Get("modify_date")),
+                ["usageNote"] = "usage/operational counters are since the last restart or metadata eviction",
+            },
+            ["indexes"] = Json.Array(inv.Indexes.Select(i => (JsonNode?)IndexJson(ctx, i))),
+            ["missingIndexes"] = Json.Array(inv.MissingIndexes.Select(m => (JsonNode?)MissingJson(inv, m))),
+            ["statistics"] = Json.Array(inv.Statistics.Select(st => (JsonNode?)StatJson(ctx, st))),
+            ["foreignKeys"] = Json.Array(inv.ForeignKeys.Select(fk => (JsonNode?)new JsonObject
+            {
+                ["name"] = fk.Name,
+                ["references"] = fk.ReferencedTable,
+                ["columns"] = Json.Strings(fk.Columns),
+                ["indexed"] = !findings.Any(f => f.Id == "index-fk-not-indexed" && f.Facts["foreignKey"]?.GetValue<string>() == fk.Name),
+            })),
+            ["summary"] = FindingOutput.Summary(findings),
+            ["findings"] = FindingOutput.Array(ctx, findings),
+        };
 
     internal static TableInventory Build(List<ResultSet> sets, Dictionary<int, Row> frag, string table, int serverMajorVersion = 0)
     {
         var context = sets[0].Rows.FirstOrDefault();
         var columns = sets[2].Rows.GroupBy(r => r.Int("index_id")).ToDictionary(g => g.Key, g => g.ToList());
-        var indexes = sets[1].Rows.Select(r =>
-        {
-            var id = r.Int("index_id");
-            var cols = columns.GetValueOrDefault(id) ?? [];
-            frag.TryGetValue(id, out var fr);
-            return new TableIndex
-            {
-                IndexId = id,
-                Name = r.Str("name"),
-                Type = r.Str("type_desc") ?? "",
-                IsUnique = r.Bool("is_unique"),
-                IsPrimaryKey = r.Bool("is_primary_key"),
-                IsUniqueConstraint = r.Bool("is_unique_constraint"),
-                IsDisabled = r.Bool("is_disabled"),
-                IsHypothetical = r.Bool("is_hypothetical"),
-                Filter = r.Str("filter_definition"),
-                FillFactor = r.Int("fill_factor"),
-                Compression = r.Str("compression"),
-                Rows = r.LongN("row_count") ?? 0,
-                SizeMb = r.DblN("size_mb") ?? 0,
-                Keys = [.. cols.Where(c => !c.Bool("is_included_column") && c.Int("key_ordinal") > 0)
-                              .OrderBy(c => c.Int("key_ordinal")).Select(c => new KeyColumn(c.Str("name")!, c.Bool("is_descending_key")))],
-                Includes = [.. cols.Where(c => c.Bool("is_included_column")).Select(c => c.Str("name")!)],
-                Seeks = r.LongN("user_seeks") ?? 0,
-                Scans = r.LongN("user_scans") ?? 0,
-                Lookups = r.LongN("user_lookups") ?? 0,
-                Updates = r.LongN("user_updates") ?? 0,
-                LastRead = r.Get("last_read") as DateTime?,
-                RowLockWaits = r.LongN("row_lock_wait_count") ?? 0,
-                RowLockWaitMs = r.LongN("row_lock_wait_in_ms") ?? 0,
-                PageLockWaits = r.LongN("page_lock_wait_count") ?? 0,
-                PageLockWaitMs = r.LongN("page_lock_wait_in_ms") ?? 0,
-                PageLatchWaitMs = r.LongN("page_latch_wait_in_ms") ?? 0,
-                PageIoLatchWaitMs = r.LongN("page_io_latch_wait_in_ms") ?? 0,
-                LeafAllocations = r.LongN("leaf_allocation_count") ?? 0,
-                LockEscalations = r.LongN("index_lock_promotion_count") ?? 0,
-                ForwardedFetches = r.LongN("forwarded_fetch_count") ?? 0,
-                FragmentationPct = fr?.DblN("fragmentation_pct"),
-                PageCount = fr?.LongN("page_count"),
-            };
-        }).ToList();
-
         return new TableInventory
         {
             Database = context?.Str("database_name") ?? "",
@@ -210,33 +182,85 @@ internal static class TuneTableCommand
             SizeMb = context?.DblN("size_mb") ?? 0,
             UptimeHours = context?.DblN("uptime_hours"),
             ServerMajorVersion = serverMajorVersion,
-            Indexes = indexes,
-            MissingIndexes = [.. sets[3].Rows.Select(r => new MissingIndex(
-                TableDiagnostics.ParseColumnList(r.Str("equality_columns")),
-                TableDiagnostics.ParseColumnList(r.Str("inequality_columns")),
-                TableDiagnostics.ParseColumnList(r.Str("included_columns")),
-                r.DblN("improvement") ?? 0, r.LongN("user_seeks") ?? 0, r.LongN("user_scans") ?? 0, r.DblN("avg_user_impact") ?? 0,
-                r.Get("last_user_seek") as DateTime?))],
-            Statistics = [.. sets[4].Rows.Select(r => new TableStatistic
-            {
-                StatsId = r.Int("stats_id"),
-                Name = r.Str("name")!,
-                Columns = r.Str("columns"),
-                IsIndexStatistic = r.Bool("is_index_stat"),
-                AutoCreated = r.Bool("auto_created"),
-                NoRecompute = r.Bool("no_recompute"),
-                HasFilter = r.Bool("has_filter"),
-                LastUpdated = r.Get("last_updated") as DateTime?,
-                DaysSinceUpdate = r.DblN("days_since_update"),
-                Rows = r.LongN("rows"),
-                RowsSampled = r.LongN("rows_sampled"),
-                Modifications = r.LongN("modification_counter"),
-                PersistedSamplePct = r.DblN("persisted_sample_percent"),
-            })],
-            ForeignKeys = [.. sets[5].Rows.GroupBy(r => r.Str("name")!).Select(g =>
-                new TableForeignKey(g.Key, g.First().Str("referenced_table")!, [.. g.Select(r => r.Str("column_name")!)]))],
+            Indexes = [.. sets[1].Rows.Select(r => BuildIndex(r, columns, frag))],
+            MissingIndexes = [.. sets[3].Rows.Select(BuildMissingIndex)],
+            Statistics = [.. sets[4].Rows.Select(BuildStatistic)],
+            ForeignKeys = BuildForeignKeys(sets[5].Rows),
         };
     }
+
+    private static TableIndex BuildIndex(Row r, Dictionary<int, List<Row>> columns, Dictionary<int, Row> frag)
+    {
+        var id = r.Int("index_id");
+        var cols = columns.GetValueOrDefault(id) ?? [];
+        frag.TryGetValue(id, out var fr);
+        return new TableIndex
+        {
+            IndexId = id,
+            Name = r.Str("name"),
+            Type = r.Str("type_desc") ?? "",
+            IsUnique = r.Bool("is_unique"),
+            IsPrimaryKey = r.Bool("is_primary_key"),
+            IsUniqueConstraint = r.Bool("is_unique_constraint"),
+            IsDisabled = r.Bool("is_disabled"),
+            IsHypothetical = r.Bool("is_hypothetical"),
+            Filter = r.Str("filter_definition"),
+            FillFactor = r.Int("fill_factor"),
+            Compression = r.Str("compression"),
+            Rows = r.LongN("row_count") ?? 0,
+            SizeMb = r.DblN("size_mb") ?? 0,
+            Keys = [.. cols.Where(c => !c.Bool("is_included_column") && c.Int("key_ordinal") > 0)
+                          .OrderBy(c => c.Int("key_ordinal")).Select(c => new KeyColumn(c.Str("name")!, c.Bool("is_descending_key")))],
+            Includes = [.. cols.Where(c => c.Bool("is_included_column")).Select(c => c.Str("name")!)],
+            Seeks = r.LongN("user_seeks") ?? 0,
+            Scans = r.LongN("user_scans") ?? 0,
+            Lookups = r.LongN("user_lookups") ?? 0,
+            Updates = r.LongN("user_updates") ?? 0,
+            LastRead = r.Get("last_read") as DateTime?,
+            RowLockWaits = r.LongN("row_lock_wait_count") ?? 0,
+            RowLockWaitMs = r.LongN("row_lock_wait_in_ms") ?? 0,
+            PageLockWaits = r.LongN("page_lock_wait_count") ?? 0,
+            PageLockWaitMs = r.LongN("page_lock_wait_in_ms") ?? 0,
+            PageLatchWaitMs = r.LongN("page_latch_wait_in_ms") ?? 0,
+            PageIoLatchWaitMs = r.LongN("page_io_latch_wait_in_ms") ?? 0,
+            LeafAllocations = r.LongN("leaf_allocation_count") ?? 0,
+            LockEscalations = r.LongN("index_lock_promotion_count") ?? 0,
+            ForwardedFetches = r.LongN("forwarded_fetch_count") ?? 0,
+            FragmentationPct = fr?.DblN("fragmentation_pct"),
+            PageCount = fr?.LongN("page_count"),
+        };
+    }
+
+    private static MissingIndex BuildMissingIndex(Row r) => new(
+        TableDiagnostics.ParseColumnList(r.Str("equality_columns")),
+        TableDiagnostics.ParseColumnList(r.Str("inequality_columns")),
+        TableDiagnostics.ParseColumnList(r.Str("included_columns")),
+        r.DblN("improvement") ?? 0,
+        r.LongN("user_seeks") ?? 0,
+        r.LongN("user_scans") ?? 0,
+        r.DblN("avg_user_impact") ?? 0,
+        r.Get("last_user_seek") as DateTime?);
+
+    private static TableStatistic BuildStatistic(Row r) => new()
+    {
+        StatsId = r.Int("stats_id"),
+        Name = r.Str("name")!,
+        Columns = r.Str("columns"),
+        IsIndexStatistic = r.Bool("is_index_stat"),
+        AutoCreated = r.Bool("auto_created"),
+        NoRecompute = r.Bool("no_recompute"),
+        HasFilter = r.Bool("has_filter"),
+        LastUpdated = r.Get("last_updated") as DateTime?,
+        DaysSinceUpdate = r.DblN("days_since_update"),
+        Rows = r.LongN("rows"),
+        RowsSampled = r.LongN("rows_sampled"),
+        Modifications = r.LongN("modification_counter"),
+        PersistedSamplePct = r.DblN("persisted_sample_percent"),
+    };
+
+    private static List<TableForeignKey> BuildForeignKeys(IReadOnlyList<Row> rows) =>
+        [.. rows.GroupBy(r => r.Str("name")!).Select(g =>
+            new TableForeignKey(g.Key, g.First().Str("referenced_table")!, [.. g.Select(r => r.Str("column_name")!)]))];
 
     private static JsonObject IndexJson(CommandContext ctx, TableIndex i)
     {

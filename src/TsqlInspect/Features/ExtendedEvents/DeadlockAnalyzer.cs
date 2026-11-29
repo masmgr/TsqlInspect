@@ -12,17 +12,10 @@ public static class DeadlockAnalyzer
         var resources = deadlock["resources"] is JsonArray ra ? ra.OfType<JsonObject>().ToList() : [];
         if (processes.Count == 0 && resources.Count == 0) return [];
 
-        var ruleId = Classify(processes, resources);
-        var f = new Finding(ruleId);
+        var f = new Finding(Classify(processes, resources));
         if (!string.IsNullOrEmpty(timestamp)) f.Fact("timestamp", timestamp);
 
-        var distinctObjects = resources
-            .Select(r => r["object"]?.GetValue<string>())
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Select(s => SplitObjectName(s!))
-            .DistinctBy(x => $"{x.Database}.{x.Object}", StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
+        var distinctObjects = ExtractDistinctObjects(resources);
         if (distinctObjects.Count > 0)
         {
             var first = distinctObjects[0];
@@ -34,22 +27,39 @@ public static class DeadlockAnalyzer
             f.At("database", procDb);
         }
 
-        var indexes = resources
-            .Select(r => r["index"]?.GetValue<string>())
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        f.Fact("indexes", indexes.ToArray());
-
-        var isolationLevels = processes
-            .Select(p => p["isolationLevel"]?.GetValue<string>())
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (isolationLevels.Count > 0) f.Fact("isolationLevels", isolationLevels.ToArray());
+        f.Fact("indexes", DistinctStrings(resources, "index"));
+        var isolationLevels = DistinctStrings(processes, "isolationLevel");
+        if (isolationLevels.Length > 0) f.Fact("isolationLevels", isolationLevels);
 
         f.Metric("processes", processes.Count).Metric("resources", resources.Count);
+        if (BuildEvidenceSummary(resources) is { } evidence) f.WithEvidence(evidence);
 
+        // Follow-up commands: tune table for involved tables, tune proc / ddl get for involved procedures.
+        foreach (var (db, obj) in distinctObjects.Take(2))
+        {
+            var dbArg = !string.IsNullOrEmpty(db) ? $" -d {QuoteIfSpace(db)}" : "";
+            f.Then($"tsqlinspect tune table {obj}{dbArg}");
+        }
+        AddProcedureFollowUps(f, processes);
+        return [f];
+    }
+
+    private static List<(string? Database, string Object)> ExtractDistinctObjects(List<JsonObject> resources) =>
+        [.. resources
+            .Select(r => r["object"]?.GetValue<string>())
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => SplitObjectName(s!))
+            .DistinctBy(x => $"{x.Database}.{x.Object}", StringComparer.OrdinalIgnoreCase)];
+
+    private static string[] DistinctStrings(List<JsonObject> items, string propertyName) =>
+        [.. items
+            .Select(item => item[propertyName]?.GetValue<string>())
+            .Where(s => !string.IsNullOrWhiteSpace(s))
+            .Select(s => s!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
+
+    private static string? BuildEvidenceSummary(List<JsonObject> resources)
+    {
         var evidenceParts = new List<string>();
         foreach (var r in resources.Take(3))
         {
@@ -60,45 +70,34 @@ public static class DeadlockAnalyzer
             var label = obj is not null && ix is not null ? $"{obj}({ix})" : obj ?? type;
             evidenceParts.Add(mode is not null ? $"{type} {label} [{mode}]" : $"{type} {label}");
         }
-        if (evidenceParts.Count > 0) f.WithEvidence(string.Join(" <-> ", evidenceParts));
+        return evidenceParts.Count > 0 ? string.Join(" <-> ", evidenceParts) : null;
+    }
 
-        // Follow-up commands: tune table for involved tables, tune proc / ddl get for involved procedures.
-        foreach (var (db, obj) in distinctObjects.Take(2))
-        {
-            var dbArg = !string.IsNullOrEmpty(db) ? $" -d {QuoteIfSpace(db)}" : "";
-            f.Then($"tsqlinspect tune table {obj}{dbArg}");
-        }
-
+    private static void AddProcedureFollowUps(Finding f, List<JsonObject> processes)
+    {
         var seenProcs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var p in processes)
+        foreach (var fr in processes.Select(p => p["frames"]).OfType<JsonArray>().SelectMany(a => a.OfType<JsonObject>()))
         {
-            if (p["frames"] is not JsonArray frames) continue;
-            foreach (var fr in frames.OfType<JsonObject>())
+            var procName = fr["procedure"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(procName)
+                || procName.Equals("adhoc", StringComparison.OrdinalIgnoreCase)
+                || procName.Equals("unknown", StringComparison.OrdinalIgnoreCase))
             {
-                var procName = fr["procedure"]?.GetValue<string>();
-                if (string.IsNullOrWhiteSpace(procName)
-                    || procName.Equals("adhoc", StringComparison.OrdinalIgnoreCase)
-                    || procName.Equals("unknown", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-                var (db, obj) = SplitObjectName(procName);
-                if (!seenProcs.Add($"{db}.{obj}")) continue;
-                var dbArg = !string.IsNullOrEmpty(db) ? $" -d {QuoteIfSpace(db)}" : "";
-                var line = fr["line"]?.GetValue<int>();
-                if (line is > 0)
-                {
-                    var from = Math.Max(1, line.Value - 5);
-                    var to = line.Value + 5;
-                    f.Then($"tsqlinspect ddl get {obj} --lines {from}-{to} --line-numbers{dbArg}");
-                }
-                f.Then($"tsqlinspect tune proc {obj}{dbArg}");
-                if (seenProcs.Count >= 2) break;
+                continue;
             }
+            var (db, obj) = SplitObjectName(procName);
+            if (!seenProcs.Add($"{db}.{obj}")) continue;
+            var dbArg = !string.IsNullOrEmpty(db) ? $" -d {QuoteIfSpace(db)}" : "";
+            var line = fr["line"]?.GetValue<int>();
+            if (line is > 0)
+            {
+                var from = Math.Max(1, line.Value - 5);
+                var to = line.Value + 5;
+                f.Then($"tsqlinspect ddl get {obj} --lines {from}-{to} --line-numbers{dbArg}");
+            }
+            f.Then($"tsqlinspect tune proc {obj}{dbArg}");
             if (seenProcs.Count >= 2) break;
         }
-
-        return [f];
     }
 
     internal static string Classify(List<JsonObject> processes, List<JsonObject> resources)

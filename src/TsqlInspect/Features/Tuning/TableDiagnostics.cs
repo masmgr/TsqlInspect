@@ -169,44 +169,62 @@ public static class TableDiagnostics
     private static void CheckIndexHealth(TableInventory t, List<TableIndex> btrees, List<Finding> list)
     {
         foreach (var ix in t.Indexes)
-        {
-            if (ix.IsDisabled) list.Add(TableFinding(t, "disabled-indexes", ix).Fact("type", ix.Type));
-            if (ix.IsHypothetical) list.Add(TableFinding(t, "hypothetical-indexes", ix));
-            if (ix.IsDisabled || ix.IsHypothetical) continue;
-
-            if (ix.IsHeap)
-            {
-                if (t.Rows >= HeapMinRows) list.Add(TableFinding(t, "index-heap").Metric("rows", t.Rows).Metric("sizeMb", ix.SizeMb).Metric("nonclusteredIndexes", btrees.Count(i => i.Type == "NONCLUSTERED")));
-                if (ix.ForwardedFetches >= ForwardedFetches) list.Add(TableFinding(t, "heap-forwarded-fetches").Metric("forwardedFetches", ix.ForwardedFetches).Metric("rows", ix.Rows));
-            }
-
-            var droppable = ix.Type == "NONCLUSTERED" && !ix.IsUnique && !ix.IsConstraint;
-            if (droppable && ix.Reads == 0 && ix.Updates >= UnusedIndexMinWrites)
-                list.Add(TableFinding(t, "unused-indexes", ix).Metric("reads", 0L).Metric("writes", ix.Updates).Metric("sizeMb", ix.SizeMb).Metric("uptimeHours", t.UptimeHours));
-            else if (droppable && ix.Reads > 0 && ix.Updates >= WriteHeavyMinWrites && ix.Updates >= WriteHeavyRatio * ix.Reads)
-                list.Add(TableFinding(t, "index-write-heavy", ix).Metric("reads", ix.Reads).Metric("writes", ix.Updates).Metric("writesPerRead", (double)ix.Updates / ix.Reads));
-
-            var lockMs = ix.RowLockWaitMs + ix.PageLockWaitMs;
-            if (lockMs >= LockWaitMs)
-                list.Add(new Finding("index-lock-contention").At("database", t.Database).At("object", t.Table).At("index", ix.Name)
-                    .Metric("lockWaitMs", lockMs).Metric("lockWaits", ix.RowLockWaits + ix.PageLockWaits)
-                    .Metric("avgLockWaitMs", (double)lockMs / Math.Max(1, ix.RowLockWaits + ix.PageLockWaits)));
-            if (ix.PageLatchWaitMs >= LatchWaitMs) list.Add(TableFinding(t, "index-latch-contention", ix).Metric("pageLatchWaitMs", ix.PageLatchWaitMs));
-            if (ix.LockEscalations > 0) list.Add(TableFinding(t, "index-lock-escalation", ix).Metric("lockEscalations", ix.LockEscalations));
-            if (!ix.IsHeap && ix.LeafAllocations >= PageSplitsLeafAllocations)
-                list.Add(TableFinding(t, "index-page-splits", ix).Metric("leafAllocations", ix.LeafAllocations).Fact("keys", string.Join(", ", ix.Keys)));
-            if (ix.Keys.Count > WideIndexKeyColumns) list.Add(TableFinding(t, "wide-indexes", ix).Metric("keyColumns", ix.Keys.Count));
-            if (ix.FillFactor is > 0 and < LowFillFactor) list.Add(TableFinding(t, "low-fill-factor", ix).Metric("fillFactor", ix.FillFactor));
-
-            if (ix.FragmentationPct is { } frag && ix.PageCount is { } pages && pages >= FragmentationMinPages)
-            {
-                if (frag >= FragmentationRebuildPct) list.Add(TableFinding(t, "index-fragmented-rebuild", ix).Metric("fragmentationPct", frag).Metric("pageCount", pages));
-                else if (frag >= FragmentationReorganizePct) list.Add(TableFinding(t, "index-fragmented-reorganize", ix).Metric("fragmentationPct", frag).Metric("pageCount", pages));
-            }
-        }
+            EvaluateSingleIndex(t, ix, btrees, list);
 
         var ncCount = btrees.Count(i => i.Type == "NONCLUSTERED");
         if (ncCount >= TooManyIndexes) list.Add(TableFinding(t, "index-hoarder").Metric("nonclusteredIndexes", ncCount));
+    }
+
+    private static void EvaluateSingleIndex(TableInventory t, TableIndex ix, List<TableIndex> btrees, List<Finding> list)
+    {
+        if (ix.IsDisabled) list.Add(TableFinding(t, "disabled-indexes", ix).Fact("type", ix.Type));
+        if (ix.IsHypothetical) list.Add(TableFinding(t, "hypothetical-indexes", ix));
+        if (ix.IsDisabled || ix.IsHypothetical) return;
+
+        CheckHeapIndex(t, ix, btrees, list);
+        CheckIndexUsage(t, ix, list);
+        CheckIndexContentionAndStructure(t, ix, list);
+        CheckIndexFragmentation(t, ix, list);
+    }
+
+    private static void CheckHeapIndex(TableInventory t, TableIndex ix, List<TableIndex> btrees, List<Finding> list)
+    {
+        if (!ix.IsHeap) return;
+        if (t.Rows >= HeapMinRows) list.Add(TableFinding(t, "index-heap").Metric("rows", t.Rows).Metric("sizeMb", ix.SizeMb).Metric("nonclusteredIndexes", btrees.Count(i => i.Type == "NONCLUSTERED")));
+        if (ix.ForwardedFetches >= ForwardedFetches) list.Add(TableFinding(t, "heap-forwarded-fetches").Metric("forwardedFetches", ix.ForwardedFetches).Metric("rows", ix.Rows));
+    }
+
+    private static void CheckIndexUsage(TableInventory t, TableIndex ix, List<Finding> list)
+    {
+        if (ix.Type != "NONCLUSTERED" || ix.IsUnique || ix.IsConstraint) return;
+        if (ix.Reads == 0 && ix.Updates >= UnusedIndexMinWrites)
+            list.Add(TableFinding(t, "unused-indexes", ix).Metric("reads", 0L).Metric("writes", ix.Updates).Metric("sizeMb", ix.SizeMb).Metric("uptimeHours", t.UptimeHours));
+        else if (ix.Reads > 0 && ix.Updates >= WriteHeavyMinWrites && ix.Updates >= WriteHeavyRatio * ix.Reads)
+            list.Add(TableFinding(t, "index-write-heavy", ix).Metric("reads", ix.Reads).Metric("writes", ix.Updates).Metric("writesPerRead", (double)ix.Updates / ix.Reads));
+    }
+
+    private static void CheckIndexContentionAndStructure(TableInventory t, TableIndex ix, List<Finding> list)
+    {
+        var lockMs = ix.RowLockWaitMs + ix.PageLockWaitMs;
+        if (lockMs >= LockWaitMs)
+        {
+            list.Add(new Finding("index-lock-contention").At("database", t.Database).At("object", t.Table).At("index", ix.Name)
+                .Metric("lockWaitMs", lockMs).Metric("lockWaits", ix.RowLockWaits + ix.PageLockWaits)
+                .Metric("avgLockWaitMs", (double)lockMs / Math.Max(1, ix.RowLockWaits + ix.PageLockWaits)));
+        }
+        if (ix.PageLatchWaitMs >= LatchWaitMs) list.Add(TableFinding(t, "index-latch-contention", ix).Metric("pageLatchWaitMs", ix.PageLatchWaitMs));
+        if (ix.LockEscalations > 0) list.Add(TableFinding(t, "index-lock-escalation", ix).Metric("lockEscalations", ix.LockEscalations));
+        if (!ix.IsHeap && ix.LeafAllocations >= PageSplitsLeafAllocations)
+            list.Add(TableFinding(t, "index-page-splits", ix).Metric("leafAllocations", ix.LeafAllocations).Fact("keys", string.Join(", ", ix.Keys)));
+        if (ix.Keys.Count > WideIndexKeyColumns) list.Add(TableFinding(t, "wide-indexes", ix).Metric("keyColumns", ix.Keys.Count));
+        if (ix.FillFactor is > 0 and < LowFillFactor) list.Add(TableFinding(t, "low-fill-factor", ix).Metric("fillFactor", ix.FillFactor));
+    }
+
+    private static void CheckIndexFragmentation(TableInventory t, TableIndex ix, List<Finding> list)
+    {
+        if (ix.FragmentationPct is not { } frag || ix.PageCount is not { } pages || pages < FragmentationMinPages) return;
+        if (frag >= FragmentationRebuildPct) list.Add(TableFinding(t, "index-fragmented-rebuild", ix).Metric("fragmentationPct", frag).Metric("pageCount", pages));
+        else if (frag >= FragmentationReorganizePct) list.Add(TableFinding(t, "index-fragmented-reorganize", ix).Metric("fragmentationPct", frag).Metric("pageCount", pages));
     }
 
     private static void CheckMissingIndexes(TableInventory t, List<TableIndex> btrees, List<Finding> list)

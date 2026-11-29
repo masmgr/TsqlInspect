@@ -1,10 +1,10 @@
 {
   "ceilings": {
     "maxInheritanceDepth": 4,
-    "maxCyclomaticComplexity": 80,
-    "minMaintainabilityIndex": 25,
-    "maxTypeCoupling": 75,
-    "maxMethodCoupling": 50
+    "maxCyclomaticComplexity": 25,
+    "minMaintainabilityIndex": 37,
+    "maxTypeCoupling": 73,
+    "maxMethodCoupling": 40
   },
   "targets": {
     "cyclomaticComplexity": 25,
@@ -12,8 +12,8 @@
     "methodCoupling": 40
   },
   "maxExceedingCounts": {
-    "cyclomaticComplexity": 17,
-    "maintainabilityIndex": 20,
-    "methodCoupling": 7
+    "cyclomaticComplexity": 0,
+    "maintainabilityIndex": 6,
+    "methodCoupling": 0
   }
 }

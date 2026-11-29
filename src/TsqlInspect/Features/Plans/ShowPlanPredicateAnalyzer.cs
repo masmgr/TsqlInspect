@@ -145,45 +145,56 @@ internal static class ShowPlanPredicateAnalyzer
         {
             var c = chars[i];
             if (c is '\'' or '"' or '[')
-            {
-                var close = c == '[' ? ']' : c;
-                var end = i + 1;
-                while (end < chars.Length)
-                {
-                    if (chars[end] == close)
-                    {
-                        if (end + 1 < chars.Length && chars[end + 1] == close) { end += 2; continue; }
-                        break;
-                    }
-                    end++;
-                }
-                if (c == '\'')
-                {
-                    for (var k = i + 1; k < end && k < chars.Length; k++) chars[k] = ' ';
-                }
-                i = end + 1;
-                continue;
-            }
-            if (c == '-' && i + 1 < chars.Length && chars[i + 1] == '-')
-            {
-                while (i < chars.Length && chars[i] is not ('\n' or '\r')) chars[i++] = ' ';
-                continue;
-            }
-            if (c == '/' && i + 1 < chars.Length && chars[i + 1] == '*')
-            {
-                var depth = 0;
-                while (i < chars.Length)
-                {
-                    if (chars[i] == '/' && i + 1 < chars.Length && chars[i + 1] == '*') { depth++; chars[i++] = ' '; chars[i++] = ' '; continue; }
-                    if (chars[i] == '*' && i + 1 < chars.Length && chars[i + 1] == '/') { depth--; chars[i++] = ' '; chars[i++] = ' '; if (depth == 0) break; continue; }
-                    if (chars[i] is not ('\n' or '\r')) chars[i] = ' ';
-                    i++;
-                }
-                continue;
-            }
-            i++;
+                i = SkipQuotedOrMaskLiteral(chars, i, c);
+            else if (c == '-' && i + 1 < chars.Length && chars[i + 1] == '-')
+                i = MaskLineComment(chars, i);
+            else if (c == '/' && i + 1 < chars.Length && chars[i + 1] == '*')
+                i = MaskBlockComment(chars, i);
+            else
+                i++;
         }
         return new string(chars);
+    }
+
+    private static int SkipQuotedOrMaskLiteral(char[] chars, int start, char quote)
+    {
+        var close = quote == '[' ? ']' : quote;
+        var end = start + 1;
+        while (end < chars.Length)
+        {
+            if (chars[end] == close)
+            {
+                if (end + 1 < chars.Length && chars[end + 1] == close) { end += 2; continue; }
+                break;
+            }
+            end++;
+        }
+        if (quote == '\'')
+        {
+            for (var k = start + 1; k < end && k < chars.Length; k++) chars[k] = ' ';
+        }
+        return end + 1;
+    }
+
+    private static int MaskLineComment(char[] chars, int start)
+    {
+        var i = start;
+        while (i < chars.Length && chars[i] is not ('\n' or '\r')) chars[i++] = ' ';
+        return i;
+    }
+
+    private static int MaskBlockComment(char[] chars, int start)
+    {
+        var i = start;
+        var depth = 0;
+        while (i < chars.Length)
+        {
+            if (chars[i] == '/' && i + 1 < chars.Length && chars[i + 1] == '*') { depth++; chars[i++] = ' '; chars[i++] = ' '; continue; }
+            if (chars[i] == '*' && i + 1 < chars.Length && chars[i + 1] == '/') { depth--; chars[i++] = ' '; chars[i++] = ' '; if (depth == 0) break; continue; }
+            if (chars[i] is not ('\n' or '\r')) chars[i] = ' ';
+            i++;
+        }
+        return i;
     }
 
     private static HashSet<string> CollectBareOuterReferences(PlanNodeInfo node)

@@ -41,58 +41,64 @@ internal static class TuneLintCommand
                 "Every finding includes target.line (1-based line number) and rules.<id>.fix.",
             ],
         });
-        cmd.Handle(async (ctx, ct) =>
-        {
-            string text;
-            string source;
-            string? database = null;
-            string? objectName = null;
-
-            if (ctx.Get(obj) is { } objInput)
-            {
-                await using var s = await ctx.OpenAsync(ct);
-                var resolved = await ObjectResolver.ResolveAsync(s, objInput, ct);
-                var def = await s.ScalarAsync("SELECT OBJECT_DEFINITION(@id)", new Dictionary<string, object?> { ["@id"] = resolved.ObjectId }, ct) as string;
-                if (def is null)
-                    throw CliException.NotFound($"Definition of '{resolved.FullName}' is not available (not a SQL module, encrypted, or missing VIEW DEFINITION).");
-                text = def;
-                source = $"object:{resolved.FullName}";
-                database = s.Database;
-                objectName = resolved.FullName;
-            }
-            else if (ctx.Get(file) is { } f)
-            {
-                text = await ValueParsers.ReadTextAsync(f, ct, allowStdin: true);
-                source = f.Name == "-" ? "stdin" : f.FullName;
-            }
-            else
-            {
-                var raw = ctx.Get(sql)!;
-                text = raw == "-" ? await Console.In.ReadToEndAsync(ct) : raw;
-                source = raw == "-" ? "stdin" : "inline";
-            }
-
-            var (findings, parseErrors) = CodeSmells.AnalyzeWithDiagnostics(text, database, objectName);
-            var lineCount = string.IsNullOrEmpty(text) ? 0 : CodeSmells.LineStarts(text).Count;
-            ctx.RowCount = findings.Count;
-
-            var result = new JsonObject
-            {
-                ["source"] = source,
-                ["lines"] = lineCount,
-                ["parseErrors"] = Json.Array(parseErrors.Select(e => (JsonNode?)new JsonObject
-                {
-                    ["line"] = e.Line,
-                    ["column"] = e.Column,
-                    ["number"] = e.Number,
-                    ["message"] = e.Message,
-                })),
-                ["summary"] = FindingOutput.Summary(findings),
-                ["findings"] = FindingOutput.Array(ctx, findings),
-            };
-            FindingOutput.AddRules(ctx, noRules, result, findings);
-            return result;
-        });
+        cmd.Handle(async (ctx, ct) => await ExecuteAsync(ctx, ctx.Get(obj), ctx.Get(file), ctx.Get(sql), noRules, ct));
         return cmd;
+    }
+
+    private static async Task<JsonObject> ExecuteAsync(
+        CommandContext ctx,
+        string? objInput,
+        FileInfo? fileInput,
+        string? sqlInput,
+        Option<bool> noRules,
+        CancellationToken ct)
+    {
+        var (text, source, database, objectName) = await ReadInputAsync(ctx, objInput, fileInput, sqlInput, ct);
+        var (findings, parseErrors) = CodeSmells.AnalyzeWithDiagnostics(text, database, objectName);
+        var lineCount = string.IsNullOrEmpty(text) ? 0 : CodeSmells.LineStarts(text).Count;
+        ctx.RowCount = findings.Count;
+
+        var result = new JsonObject
+        {
+            ["source"] = source,
+            ["lines"] = lineCount,
+            ["parseErrors"] = Json.Array(parseErrors.Select(e => (JsonNode?)new JsonObject
+            {
+                ["line"] = e.Line,
+                ["column"] = e.Column,
+                ["number"] = e.Number,
+                ["message"] = e.Message,
+            })),
+            ["summary"] = FindingOutput.Summary(findings),
+            ["findings"] = FindingOutput.Array(ctx, findings),
+        };
+        FindingOutput.AddRules(ctx, noRules, result, findings);
+        return result;
+    }
+
+    private static async Task<(string Text, string Source, string? Database, string? ObjectName)> ReadInputAsync(
+        CommandContext ctx,
+        string? objInput,
+        FileInfo? fileInput,
+        string? sqlInput,
+        CancellationToken ct)
+    {
+        if (objInput is not null)
+        {
+            await using var s = await ctx.OpenAsync(ct);
+            var resolved = await ObjectResolver.ResolveAsync(s, objInput, ct);
+            var def = await s.ScalarAsync("SELECT OBJECT_DEFINITION(@id)", new Dictionary<string, object?> { ["@id"] = resolved.ObjectId }, ct) as string;
+            if (def is null)
+                throw CliException.NotFound($"Definition of '{resolved.FullName}' is not available (not a SQL module, encrypted, or missing VIEW DEFINITION).");
+            return (def, $"object:{resolved.FullName}", s.Database, resolved.FullName);
+        }
+        if (fileInput is not null)
+        {
+            var text = await ValueParsers.ReadTextAsync(fileInput, ct, allowStdin: true);
+            return (text, fileInput.Name == "-" ? "stdin" : fileInput.FullName, null, null);
+        }
+        var raw = sqlInput!;
+        var inlineText = raw == "-" ? await Console.In.ReadToEndAsync(ct) : raw;
+        return (inlineText, raw == "-" ? "stdin" : "inline", null, null);
     }
 }

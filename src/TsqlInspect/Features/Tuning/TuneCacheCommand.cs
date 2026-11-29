@@ -70,24 +70,7 @@ internal static class TuneCacheCommand
         window.AddTo(cmd);
         cmd.AddConstraint("--since and --until apply only with --source querystore.")
             .AddConstraint("--this-database, --query-hash and --sort spills apply only with --source cache.");
-        cmd.Validators.Add(result =>
-        {
-            var srcVal = result.GetResult(source) is { Implicit: false } ? result.GetValue(source) : "cache";
-            if (srcVal == "cache")
-            {
-                if (CliOptions.Given(result, window.Since) || CliOptions.Given(result, window.Until))
-                    result.AddError("--since and --until require --source querystore.");
-            }
-            else if (srcVal == "querystore")
-            {
-                if (CliOptions.Given(result, thisDb))
-                    result.AddError("--this-database is only supported with --source cache (Query Store is already scoped to the current database).");
-                if (CliOptions.Given(result, queryHash))
-                    result.AddError("--query-hash is only supported with --source cache.");
-                if (CliOptions.Given(result, sort) && string.Equals(result.GetValue(sort), "spills", StringComparison.OrdinalIgnoreCase))
-                    result.AddError("--sort spills is only supported with --source cache.");
-            }
-        });
+        cmd.Validators.Add(result => ValidateOptions(result, source, sort, thisDb, queryHash, window));
         cmd.Doc(new CommandDoc
         {
             Output = "{source, sort, window?, findings:[" + FindingOutput.FindingShape + "], summary:{statements, total, bySeverity, byId:{id: count}}, statements:[{rank, queryHash, planHandle?, queryId?, planId?, database, object, statementText, metrics:{executions, totalCpuMs, avgCpuMs, totalDurationMs, avgDurationMs, minDurationMs, maxDurationMs, avgLogicalReads, avgRows, avgGrantKb, avgUsedGrantKb, spills, planCount, ageHours, executionsPerMinute, pctOfTotalCpu}, plan?:{estimatedCost, degreeOfParallelism, nonParallelPlanReason, hotspots[]}, findingIds[], next[]}], " + FindingOutput.RulesShape + "}",
@@ -106,68 +89,134 @@ internal static class TuneCacheCommand
                 "Requires VIEW SERVER STATE (VIEW SERVER PERFORMANCE STATE on 2022+).",
             ],
         });
-        cmd.Handle(async (ctx, ct) =>
-        {
-            var src = ctx.Get(source);
-            var sortBy = ctx.Get(sort);
-            var n = ctx.Get(top);
-            var len = Math.Max(50, ctx.Get(textLength));
-            await using var s = await ctx.OpenAsync(ct);
-
-            var statements = new List<(JsonObject Json, List<Finding> Findings)>();
-            JsonObject? windowJson = null;
-            if (src == "querystore")
-            {
-                if (!StoreOrder.TryGetValue(sortBy, out var order))
-                    throw CliException.InvalidArgument($"--sort {sortBy} is not available for Query Store.", $"Use one of: {string.Join(", ", StoreOrder.Keys)}.");
-                var (from, to) = window.Resolve(ctx);
-                windowJson = TimeWindow.ToJson(ctx, from, to);
-                await QueryStoreGuard.EnsureEnabledAsync(s, ctx, ct);
-                statements = await FromQueryStoreAsync(s, ctx, order.Metric, order.Order, from, to, n, len, ctx.Get(obj), ctx.Get(search), ctx.Get(minExec), ctx.Get(noPlans), ct);
-            }
-            else
-            {
-                var cols = await StatementSql.QueryStatsColumnsAsync(s, ct);
-                if (sortBy is "memory-grant" or "spills" && !cols.Contains(sortBy == "spills" ? "total_spills" : "max_grant_kb"))
-                    throw new CliException(ErrorCodes.NotSupported, $"--sort {sortBy} needs SQL Server 2016 SP2 / 2017 or later (sys.dm_exec_query_stats has no such column here).");
-                var rs = await s.QueryAsync(StatementSql.Stats(cols, CacheFilter, CacheOrder[sortBy]), new Dictionary<string, object?>
-                {
-                    ["@top"] = n,
-                    ["@len"] = len,
-                    ["@min"] = Math.Max(1, ctx.Get(minExec)),
-                    ["@search"] = SqlText.ToLikePattern(ctx.Get(search)),
-                    ["@object"] = ctx.Get(obj),
-                    ["@qh"] = (object?)ctx.Get(queryHash) ?? System.Data.SqlTypes.SqlBinary.Null,
-                    ["@thisdb"] = ctx.Get(thisDb),
-                }, ct);
-                var skipPlans = ctx.Get(noPlans);
-                (JsonObject? Analysis, string? Error)[]? plans = null;
-                if (!skipPlans && rs.Rows.Count > 0)
-                {
-                    var planRequests = rs.Rows.Select(row => (
-                        row.Str("plan_handle")!,
-                        row.IntN("statement_start_offset") ?? 0,
-                        row.IntN("statement_end_offset") ?? -1)).ToList();
-                    plans = await StatementSql.StatementPlansBatchAsync(s, ctx, planRequests, ct);
-                }
-                for (var i = 0; i < rs.Rows.Count; i++)
-                {
-                    var plan = plans is not null ? plans[i] : ((JsonObject?)null, (string?)null);
-                    statements.Add(FromCacheRow(ctx, rs.Rows[i], i + 1, skipPlans, plan));
-                }
-            }
-
-            var result = new JsonObject
-            {
-                ["source"] = src,
-                ["sort"] = sortBy,
-            };
-            if (windowJson is not null) result["window"] = windowJson;
-            var all = AddStatementResults(ctx, result, statements);
-            FindingOutput.AddRules(ctx, noRules, result, all);
-            return result;
-        });
+        cmd.Handle(async (ctx, ct) => await ExecuteAsync(
+            ctx,
+            new CacheQueryRequest(
+                ctx.Get(source),
+                ctx.Get(sort),
+                ctx.Get(top),
+                Math.Max(50, ctx.Get(textLength)),
+                ctx.Get(obj),
+                ctx.Get(search),
+                ctx.Get(queryHash),
+                ctx.Get(thisDb),
+                Math.Max(1, ctx.Get(minExec)),
+                ctx.Get(noPlans)),
+            window,
+            noRules,
+            ct));
         return cmd;
+    }
+
+    private sealed record CacheQueryRequest(
+        string Source,
+        string SortBy,
+        int Top,
+        int TextLength,
+        string? Obj,
+        string? Search,
+        byte[]? QueryHash,
+        bool ThisDb,
+        int MinExecutions,
+        bool NoPlans);
+
+    private static void ValidateOptions(
+        System.CommandLine.Parsing.CommandResult result,
+        Option<string> source,
+        Option<string> sort,
+        Option<bool> thisDb,
+        Option<byte[]?> queryHash,
+        TimeWindow window)
+    {
+        var srcVal = result.GetResult(source) is { Implicit: false } ? result.GetValue(source) : "cache";
+        if (srcVal == "cache")
+        {
+            if (CliOptions.Given(result, window.Since) || CliOptions.Given(result, window.Until))
+                result.AddError("--since and --until require --source querystore.");
+            return;
+        }
+        if (srcVal != "querystore") return;
+        if (CliOptions.Given(result, thisDb))
+            result.AddError("--this-database is only supported with --source cache (Query Store is already scoped to the current database).");
+        if (CliOptions.Given(result, queryHash))
+            result.AddError("--query-hash is only supported with --source cache.");
+        if (CliOptions.Given(result, sort) && string.Equals(result.GetValue(sort), "spills", StringComparison.OrdinalIgnoreCase))
+            result.AddError("--sort spills is only supported with --source cache.");
+    }
+
+    private static async Task<JsonObject> ExecuteAsync(
+        CommandContext ctx,
+        CacheQueryRequest req,
+        TimeWindow window,
+        Option<bool> noRules,
+        CancellationToken ct)
+    {
+        await using var s = await ctx.OpenAsync(ct);
+        List<(JsonObject Json, List<Finding> Findings)> statements;
+        JsonObject? windowJson = null;
+
+        if (req.Source == "querystore")
+        {
+            if (!StoreOrder.TryGetValue(req.SortBy, out var order))
+                throw CliException.InvalidArgument($"--sort {req.SortBy} is not available for Query Store.", $"Use one of: {string.Join(", ", StoreOrder.Keys)}.");
+            var (from, to) = window.Resolve(ctx);
+            windowJson = TimeWindow.ToJson(ctx, from, to);
+            await QueryStoreGuard.EnsureEnabledAsync(s, ctx, ct);
+            statements = await FromQueryStoreAsync(s, ctx, order.Metric, order.Order, from, to, req.Top, req.TextLength, req.Obj, req.Search, req.MinExecutions, req.NoPlans, ct);
+        }
+        else
+        {
+            statements = await FromCacheAsync(s, ctx, req, ct);
+        }
+
+        var result = new JsonObject
+        {
+            ["source"] = req.Source,
+            ["sort"] = req.SortBy,
+        };
+        if (windowJson is not null) result["window"] = windowJson;
+        var all = AddStatementResults(ctx, result, statements);
+        FindingOutput.AddRules(ctx, noRules, result, all);
+        return result;
+    }
+
+    private static async Task<List<(JsonObject Json, List<Finding> Findings)>> FromCacheAsync(
+        SqlSession s,
+        CommandContext ctx,
+        CacheQueryRequest req,
+        CancellationToken ct)
+    {
+        var cols = await StatementSql.QueryStatsColumnsAsync(s, ct);
+        if (req.SortBy is "memory-grant" or "spills" && !cols.Contains(req.SortBy == "spills" ? "total_spills" : "max_grant_kb"))
+            throw new CliException(ErrorCodes.NotSupported, $"--sort {req.SortBy} needs SQL Server 2016 SP2 / 2017 or later (sys.dm_exec_query_stats has no such column here).");
+        var rs = await s.QueryAsync(StatementSql.Stats(cols, CacheFilter, CacheOrder[req.SortBy]), new Dictionary<string, object?>
+        {
+            ["@top"] = req.Top,
+            ["@len"] = req.TextLength,
+            ["@min"] = req.MinExecutions,
+            ["@search"] = SqlText.ToLikePattern(req.Search),
+            ["@object"] = req.Obj,
+            ["@qh"] = (object?)req.QueryHash ?? System.Data.SqlTypes.SqlBinary.Null,
+            ["@thisdb"] = req.ThisDb,
+        }, ct);
+
+        (JsonObject? Analysis, string? Error)[]? plans = null;
+        if (!req.NoPlans && rs.Rows.Count > 0)
+        {
+            var planRequests = rs.Rows.Select(row => (
+                row.Str("plan_handle")!,
+                row.IntN("statement_start_offset") ?? 0,
+                row.IntN("statement_end_offset") ?? -1)).ToList();
+            plans = await StatementSql.StatementPlansBatchAsync(s, ctx, planRequests, ct);
+        }
+
+        var statements = new List<(JsonObject, List<Finding>)>(rs.Rows.Count);
+        for (var i = 0; i < rs.Rows.Count; i++)
+        {
+            var plan = plans is not null ? plans[i] : ((JsonObject?)null, (string?)null);
+            statements.Add(FromCacheRow(ctx, rs.Rows[i], i + 1, req.NoPlans, plan));
+        }
+        return statements;
     }
 
     internal static List<Finding> AddStatementResults(CommandContext ctx, JsonObject result, List<(JsonObject Json, List<Finding> Findings)> statements)

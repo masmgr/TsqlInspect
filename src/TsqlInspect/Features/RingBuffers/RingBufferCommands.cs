@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Text.Json.Nodes;
 using TsqlInspect.Cli;
+using TsqlInspect.Data;
 using TsqlInspect.Output;
 
 namespace TsqlInspect.Features.RingBuffers;
@@ -93,45 +94,70 @@ public static class RingBufferCommands
             ],
             Notes = [.. KnownTypes.Select(k => $"{k.Type}: {k.Meaning}")],
         });
-        cmd.Handle(async (ctx, ct) =>
-        {
-            var input = ctx.Get(type).Trim().ToUpperInvariant();
-            var full = input.StartsWith(Prefix, StringComparison.Ordinal) ? input : Prefix + input;
-            DateTimeOffset? from = ctx.Get(since)?.Resolve(DateTimeOffset.UtcNow);
-
-            await using var s = await ctx.OpenAsync(ct);
-            var types = (await s.RowsAsync("SELECT DISTINCT ring_buffer_type FROM sys.dm_os_ring_buffers", null, ct)).Select(r => r.Str("ring_buffer_type")!).ToList();
-            if (!types.Contains(full, StringComparer.OrdinalIgnoreCase))
-            {
-                var stem = input.Replace(Prefix, "");
-                var similar = types.Where(t => t.Contains(stem, StringComparison.OrdinalIgnoreCase)).ToList();
-                throw CliException.NotFound($"Ring buffer type '{ctx.Get(type)}' has no records on this server.", "Use `tsqlinspect ringbuffer list` for the available types.",
-                    new JsonObject { ["candidates"] = Json.Strings(similar.Count > 0 ? similar : types.Order()) });
-            }
-
-            var max = Math.Max(1, ctx.Get(top));
-            var rs = await s.QueryAsync($"""
-                DECLARE @ms_ticks bigint = (SELECT ms_ticks FROM sys.dm_os_sys_info);
-                SELECT TOP ({max + 1}) {EventTime} AS event_time, rb.[timestamp] AS ticks, CAST(rb.record AS nvarchar(max)) AS record
-                FROM sys.dm_os_ring_buffers rb
-                WHERE rb.ring_buffer_type = @type AND (@from IS NULL OR {EventTime} >= @from)
-                ORDER BY rb.[timestamp] DESC;
-                """, new Dictionary<string, object?> { ["@type"] = full, ["@from"] = from }, ct, max);
-            if (rs.Truncated) ctx.MarkTruncated($"records: returned {rs.Rows.Count}, more are available (use --top or --since)");
-            ctx.RowCount = rs.Rows.Count;
-            if (!rs.Truncated) ctx.TotalCount = rs.TotalRows;
-            var asRaw = ctx.Get(raw);
-            return new JsonObject
-            {
-                ["type"] = types.First(t => t.Equals(full, StringComparison.OrdinalIgnoreCase)),
-                ["records"] = Json.Array(rs.Rows.Select(r => (JsonNode?)new JsonObject
-                {
-                    ["timestamp"] = ctx.Value(r.Get("event_time")),
-                    ["ticks"] = ctx.Value(r.Get("ticks")),
-                    ["record"] = r.Str("record") is { } xml ? asRaw ? JsonValue.Create(ctx.Truncate(xml)) : XmlJson.Parse(xml, ctx.Truncate) : null,
-                })),
-            };
-        });
+        cmd.Handle(async (ctx, ct) => await ExecuteReadAsync(
+            ctx,
+            ctx.Get(type),
+            Math.Max(1, ctx.Get(top)),
+            ctx.Get(since)?.Resolve(DateTimeOffset.UtcNow),
+            ctx.Get(raw),
+            ct));
         return cmd;
+    }
+
+    private static async Task<JsonObject> ExecuteReadAsync(
+        CommandContext ctx,
+        string rawType,
+        int max,
+        DateTimeOffset? from,
+        bool asRaw,
+        CancellationToken ct)
+    {
+        var input = rawType.Trim().ToUpperInvariant();
+        var full = input.StartsWith(Prefix, StringComparison.Ordinal) ? input : Prefix + input;
+
+        await using var s = await ctx.OpenAsync(ct);
+        var resolvedType = await ResolveRingBufferTypeAsync(s, rawType, input, full, ct);
+
+        var rs = await s.QueryAsync($"""
+            DECLARE @ms_ticks bigint = (SELECT ms_ticks FROM sys.dm_os_sys_info);
+            SELECT TOP ({max + 1}) {EventTime} AS event_time, rb.[timestamp] AS ticks, CAST(rb.record AS nvarchar(max)) AS record
+            FROM sys.dm_os_ring_buffers rb
+            WHERE rb.ring_buffer_type = @type AND (@from IS NULL OR {EventTime} >= @from)
+            ORDER BY rb.[timestamp] DESC;
+            """, new Dictionary<string, object?> { ["@type"] = full, ["@from"] = from }, ct, max);
+        if (rs.Truncated) ctx.MarkTruncated($"records: returned {rs.Rows.Count}, more are available (use --top or --since)");
+        ctx.RowCount = rs.Rows.Count;
+        if (!rs.Truncated) ctx.TotalCount = rs.TotalRows;
+
+        return new JsonObject
+        {
+            ["type"] = resolvedType,
+            ["records"] = Json.Array(rs.Rows.Select(r => (JsonNode?)new JsonObject
+            {
+                ["timestamp"] = ctx.Value(r.Get("event_time")),
+                ["ticks"] = ctx.Value(r.Get("ticks")),
+                ["record"] = r.Str("record") is { } xml ? asRaw ? JsonValue.Create(ctx.Truncate(xml)) : XmlJson.Parse(xml, ctx.Truncate) : null,
+            })),
+        };
+    }
+
+    private static async Task<string> ResolveRingBufferTypeAsync(
+        SqlSession s,
+        string rawType,
+        string input,
+        string full,
+        CancellationToken ct)
+    {
+        var types = (await s.RowsAsync("SELECT DISTINCT ring_buffer_type FROM sys.dm_os_ring_buffers", null, ct))
+            .Select(r => r.Str("ring_buffer_type")!).ToList();
+        var match = types.FirstOrDefault(t => t.Equals(full, StringComparison.OrdinalIgnoreCase));
+        if (match is not null) return match;
+
+        var stem = input.Replace(Prefix, "");
+        var similar = types.Where(t => t.Contains(stem, StringComparison.OrdinalIgnoreCase)).ToList();
+        throw CliException.NotFound(
+            $"Ring buffer type '{rawType}' has no records on this server.",
+            "Use `tsqlinspect ringbuffer list` for the available types.",
+            new JsonObject { ["candidates"] = Json.Strings(similar.Count > 0 ? similar : types.Order()) });
     }
 }
