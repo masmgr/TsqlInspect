@@ -227,9 +227,9 @@ public static partial class PlanDiffer
 
         return (improved, regressed) switch
         {
-            (> 0, 0) => "improved",
+            ( > 0, 0) => "improved",
             (0, > 0) => "regressed",
-            (> 0, > 0) => "mixed",
+            ( > 0, > 0) => "mixed",
             _ => "unchanged",
         };
     }

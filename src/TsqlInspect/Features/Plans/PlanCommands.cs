@@ -26,7 +26,7 @@ public static class PlanCommands
         return group;
     }
 
-    private static Command CreateEstimated()
+    private static DocumentedCommand CreateEstimated()
     {
         var input = new SqlInputOptions();
         var output = new PlanOutputOptions();
@@ -56,7 +56,7 @@ public static class PlanCommands
         return cmd;
     }
 
-    private static Command CreateActual()
+    private static DocumentedCommand CreateActual()
     {
         var input = new SqlInputOptions();
         var output = new PlanOutputOptions();
@@ -97,7 +97,7 @@ public static class PlanCommands
         return cmd;
     }
 
-    private static Command CreateCached()
+    private static DocumentedCommand CreateCached()
     {
         var search = new Option<string?>("--search") { Description = "Text contained in the cached SQL (plain text or LIKE pattern)." };
         var obj = new Option<string?>("--object") { Description = "Only plans of this module (procedure/function/trigger) in the current database." };
@@ -171,7 +171,7 @@ public static class PlanCommands
         ORDER BY qs.total_worker_time DESC
         """;
 
-    private static Command CreateGet()
+    private static DocumentedCommand CreateGet()
     {
         var planHandle = CliOptions.HexArgument("plan-handle", "Plan handle (0x... from `plan cached`, `tune cache`, `sys run requests` or `sys run active`).");
         var startOffset = new Option<int?>("--start-offset") { Description = "statement_start_offset to fetch a single statement's plan instead of the whole batch/procedure." };
@@ -220,7 +220,7 @@ public static class PlanCommands
         return cmd;
     }
 
-    private static Command CreateAnalyze()
+    private static DocumentedCommand CreateAnalyze()
     {
         var file = new Option<FileInfo?>("--file") { Description = "A .sqlplan / ShowPlan XML file. Use --file - to read from stdin." };
         var xml = new Option<string?>("--xml") { Description = "ShowPlan XML given inline." };
@@ -250,7 +250,7 @@ public static class PlanCommands
         return cmd;
     }
 
-    private static Command CreateDiff()
+    private static DocumentedCommand CreateDiff()
     {
         var before = new Option<string>("--before") { Description = "Baseline plan: .sqlplan file path, qs:<plan_id> (Query Store), or cache:<plan_handle>[:startOffset:endOffset] (plan cache).", Required = true };
         var after = new Option<string>("--after") { Description = "New plan to compare against --before: .sqlplan file path, qs:<plan_id>, or cache:<plan_handle>[:startOffset:endOffset].", Required = true };

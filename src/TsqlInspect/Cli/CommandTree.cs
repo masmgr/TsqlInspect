@@ -45,7 +45,7 @@ public static class CommandTree
         return root;
     }
 
-    private static Command CreateHelp(RootCommand root)
+    private static DocumentedCommand CreateHelp(RootCommand root)
     {
         var path = new Argument<string[]>("command")
         {

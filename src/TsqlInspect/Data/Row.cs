@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 
 namespace TsqlInspect.Data;
@@ -19,6 +20,7 @@ public sealed class Row : Dictionary<string, object?>
         var v => Convert.ToString(v, CultureInfo.InvariantCulture),
     };
 
+    [SuppressMessage("Naming", "CA1720:Identifier contains type name", Justification = "Intentional typed column accessor matching Str/LongN/DblN/Bool.")]
     public int Int(string column) => IntN(column) ?? 0;
 
     public int? IntN(string column) => Get(column) switch

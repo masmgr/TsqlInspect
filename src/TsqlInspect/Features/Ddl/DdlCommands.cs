@@ -21,7 +21,7 @@ public static class DdlCommands
         return group;
     }
 
-    private static Command CreateGet()
+    private static DocumentedCommand CreateGet()
     {
         var names = new Argument<string[]>("names")
         {
@@ -105,7 +105,7 @@ public static class DdlCommands
         return cmd;
     }
 
-    private static Command CreateSearch()
+    private static DocumentedCommand CreateSearch()
     {
         var pattern = new Argument<string>("pattern") { Description = "Text to search for (literal, case-insensitive by default)." };
         var scope = new Option<string>("--in")

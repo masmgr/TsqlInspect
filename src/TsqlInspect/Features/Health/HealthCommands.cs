@@ -24,7 +24,7 @@ public static class HealthCommands
     private static Option<string[]> CategoryOption() =>
         CliOptions.List("--category", "Only these categories (repeatable or comma separated).", HealthChecks.Categories);
 
-    private static Command CreateList()
+    private static DocumentedCommand CreateList()
     {
         var category = CategoryOption();
         var cmd = new DocumentedCommand("list", "List the built-in health checks with category, priority, scope, threshold and recommendation (no connection needed).")
@@ -74,7 +74,7 @@ public static class HealthCommands
         _ => $"major version {major}",
     };
 
-    private static Command CreateCheck()
+    private static DocumentedCommand CreateCheck()
     {
         var category = CategoryOption();
         var check = CliOptions.List("--check", "Only these check ids (repeatable or comma separated; see `tsqlinspect health list`).");

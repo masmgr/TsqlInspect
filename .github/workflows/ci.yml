@@ -31,11 +31,63 @@ jobs:
       - name: Restore dependencies
         run: dotnet restore
 
-      - name: Build
+      - name: Verify code formatting
+        if: matrix.os == 'ubuntu-latest'
+        run: dotnet format whitespace tsqlinspect.slnx --verify-no-changes --no-restore
+
+      - name: Build (Release + Analyzers + WarningsAsErrors)
         run: dotnet build --no-restore --configuration Release
 
-      - name: Run unit tests (excluding database/integration tests)
-        run: dotnet test --no-build --configuration Release --filter "Category!=Database&Category!=Integration" --verbosity normal
+      - name: Run unit tests with code coverage (excluding database/integration tests)
+        run: >
+          dotnet test --no-build --configuration Release
+          --filter "Category!=Database&Category!=Integration"
+          --settings coverlet.runsettings
+          --collect:"XPlat Code Coverage"
+          --results-directory TestResults
+          --verbosity normal
+
+      - name: Generate coverage report
+        if: matrix.os == 'ubuntu-latest'
+        uses: danielpalme/ReportGenerator-GitHub-Action@v5
+        with:
+          reports: TestResults/**/coverage.cobertura.xml
+          targetdir: artifacts/coverage
+          reporttypes: MarkdownSummaryGithub;HtmlInline_AzurePipelines
+
+      - name: Publish coverage summary
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: cat artifacts/coverage/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload coverage report artifact
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: artifacts/coverage
+          retention-days: 14
+
+      - name: Check coverage thresholds
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, sys, xml.etree.ElementTree as ET
+
+          files = glob.glob("TestResults/**/coverage.cobertura.xml", recursive=True)
+          if not files:
+              sys.exit("No Cobertura coverage report found.")
+
+          root = ET.parse(files[0]).getroot()
+          line_pct = float(root.attrib["line-rate"]) * 100.0
+          branch_pct = float(root.attrib["branch-rate"]) * 100.0
+          min_line, min_branch = 70.0, 55.0
+
+          print(f"Code coverage: line={line_pct:.2f}% (min {min_line:.1f}%), branch={branch_pct:.2f}% (min {min_branch:.1f}%)")
+          if line_pct < min_line or branch_pct < min_branch:
+              sys.exit(f"Coverage below threshold: line={line_pct:.2f}% (min {min_line:.1f}%), branch={branch_pct:.2f}% (min {min_branch:.1f}%)")
+          PY
 
       - name: Verify dotnet tool package
         run: dotnet pack src/TsqlInspect --no-build --configuration Release -o artifacts/nupkg

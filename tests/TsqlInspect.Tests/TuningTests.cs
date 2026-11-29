@@ -1,4 +1,4 @@
-﻿using System.Text.Json.Nodes;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using TsqlInspect.Cli;
 using TsqlInspect.Data;
@@ -333,7 +333,7 @@ public class TableDiagnosticsTests
             Type = type,
             IsUnique = unique || pk,
             IsPrimaryKey = pk,
-            Keys = [.. keys.Select(k => k.EndsWith(" DESC") ? new KeyColumn(k[..^5], true) : new KeyColumn(k))],
+            Keys = [.. keys.Select(k => k.EndsWith(" DESC", StringComparison.Ordinal) ? new KeyColumn(k[..^5], true) : new KeyColumn(k))],
             Includes = [.. includes ?? []],
             Seeks = reads,
             Updates = writes,
@@ -551,7 +551,7 @@ public class TableDiagnosticsTests
         Assert.Contains(("heap-forwarded-fetches", null), ids);
         Assert.Contains(("index-fragmented-rebuild", "IX_A"), ids);
         Assert.Contains(("index-fragmented-reorganize", "IX_B"), ids);
-        Assert.DoesNotContain(ids, x => x.Item2 == "IX_C" && x.Id.StartsWith("index-fragmented"));
+        Assert.DoesNotContain(ids, x => x.Item2 == "IX_C" && x.Id.StartsWith("index-fragmented", StringComparison.Ordinal));
         Assert.Contains(("index-lock-contention", "IX_A"), ids);
         Assert.Contains(("index-lock-escalation", "IX_A"), ids);
         Assert.Contains(("low-fill-factor", "IX_A"), ids);
@@ -1142,11 +1142,29 @@ public class TuneCommandTests
     public void TuneProc_CorrelateCodeFindings_LinksStatementAndConfirmsMatchingPlanRule()
     {
         var st1 = new TuneProcCommand.ProcStatement(0, 100, "0x01", null,
-            new JsonObject { ["rank"] = 1, ["statementKey"] = "offset:0:100", ["line"] = 5, ["endLine"] = 9 },
-            [new Finding("plan-non-sargable-predicate"), new Finding("plan-scalar-udf")], 100, 100) { Rank = 1 };
+            new JsonObject
+            {
+                ["rank"] = 1,
+                ["statementKey"] = "offset:0:100",
+                ["line"] = 5,
+                ["endLine"] = 9,
+            },
+            [new Finding("plan-non-sargable-predicate"), new Finding("plan-scalar-udf")], 100, 100)
+        {
+            Rank = 1,
+        };
         var st2 = new TuneProcCommand.ProcStatement(102, 200, "0x01", null,
-            new JsonObject { ["rank"] = 2, ["statementKey"] = "offset:102:200", ["line"] = 12, ["endLine"] = 14 },
-            [new Finding("plan-dynamic-cursor")], 50, 50) { Rank = 2 };
+            new JsonObject
+            {
+                ["rank"] = 2,
+                ["statementKey"] = "offset:102:200",
+                ["line"] = 12,
+                ["endLine"] = 14,
+            },
+            [new Finding("plan-dynamic-cursor")], 50, 50)
+        {
+            Rank = 2,
+        };
 
         List<Finding> codeFindings =
         [

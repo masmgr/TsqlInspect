@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.Diagnostics.CodeAnalysis;
 using TsqlInspect.Diagnostics;
 
 namespace TsqlInspect.Cli;
@@ -19,6 +20,7 @@ public sealed record CommandDoc
 public sealed record ExecutionVariant(string When, Func<ParseResult, bool> Matches, bool RequiresConnection, NextExecution Execution);
 
 /// <summary>A leaf command that carries its <see cref="CommandDoc"/>.</summary>
+[SuppressMessage("Design", "CA1010:Generic interface should also be implemented", Justification = "Inherits System.CommandLine.Command which implements IEnumerable<Symbol>.")]
 public sealed class DocumentedCommand(string name, string? description = null) : Command(name, description)
 {
     public CommandDoc Doc { get; set; } = new();

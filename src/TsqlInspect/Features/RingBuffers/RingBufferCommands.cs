@@ -37,7 +37,7 @@ public static class RingBufferCommands
         return group;
     }
 
-    private static Command CreateList()
+    private static DocumentedCommand CreateList()
     {
         var cmd = new DocumentedCommand("list", "Ring buffer types present on the server with record counts and the oldest/newest record time.");
         cmd.Doc(new CommandDoc
@@ -72,7 +72,7 @@ public static class RingBufferCommands
         return cmd;
     }
 
-    private static Command CreateRead()
+    private static DocumentedCommand CreateRead()
     {
         var type = new Argument<string>("type") { Description = "Ring buffer type; case-insensitive and the RING_BUFFER_ prefix is optional, e.g. scheduler_monitor, RING_BUFFER_EXCEPTION." };
         var top = new Option<int>("--top") { Description = "Maximum records (newest first).", DefaultValueFactory = _ => 50 }.Min(0);

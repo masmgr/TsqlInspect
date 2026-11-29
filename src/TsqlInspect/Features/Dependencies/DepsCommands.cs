@@ -18,7 +18,7 @@ public static class DepsCommands
         return group;
     }
 
-    private static Command CreateGet()
+    private static DocumentedCommand CreateGet()
     {
         var name = new Argument<string>("name") { Description = "Object name (name, schema.name)." };
         var direction = new Option<string>("--direction")

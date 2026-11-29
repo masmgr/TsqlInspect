@@ -28,7 +28,7 @@ public static class TuneCommands
         return group;
     }
 
-    private static Command CreateRules()
+    private static DocumentedCommand CreateRules()
     {
         var category = CliOptions.List("--category", "Only these categories (repeatable or comma separated).", RuleCatalog.Categories);
         var id = CliOptions.List("--id", "Only these rule ids (repeatable or comma separated).");

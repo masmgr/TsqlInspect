@@ -245,7 +245,9 @@ internal static class TuneQueryCommand
         if (partial)
             ctx.Coverage.Set("tables", new CoverageEntry
             {
-                Status = CoverageStatus.Omitted, RowCount = count, Reason = "Some references could not be resolved or exceeded the 25-reference limit.",
+                Status = CoverageStatus.Omitted,
+                RowCount = count,
+                Reason = "Some references could not be resolved or exceeded the 25-reference limit.",
                 CollectedAtUtc = DateTimeOffset.UtcNow,
             });
         else

@@ -105,3 +105,16 @@ dotnet_naming_style.underscore_camel.capitalization = camel_case
 dotnet_naming_rule.private_fields_underscore.symbols = private_fields
 dotnet_naming_rule.private_fields_underscore.style = underscore_camel
 dotnet_naming_rule.private_fields_underscore.severity = suggestion
+
+# --- security / reliability analyzers ---
+# Review SQL queries for security vulnerabilities (suppress with justification at the single dynamic SQL entry point)
+dotnet_diagnostic.CA2100.severity = warning
+
+[tests/**/*.cs]
+# Allow underscores in xUnit test method names (e.g. Method_Condition_Expected)
+dotnet_diagnostic.CA1707.severity = none
+# Allow inline expected arrays in test assertions for readability
+dotnet_diagnostic.CA1861.severity = none
+# Allow dynamic SQL in database integration tests
+dotnet_diagnostic.CA2100.severity = none
+

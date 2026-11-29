@@ -1,6 +1,7 @@
-using Microsoft.Data.SqlClient;
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Microsoft.Data.SqlClient;
 using TsqlInspect.Cli;
 using TsqlInspect.Data;
 using TsqlInspect.Features.Ddl;
@@ -12,6 +13,7 @@ using TsqlInspect.Features.Tuning;
 namespace TsqlInspect.Tests;
 
 [CollectionDefinition("Database CLI output", DisableParallelization = true)]
+[SuppressMessage("Naming", "CA1711:Identifiers should not have incorrect suffix", Justification = "xUnit collection definition convention.")]
 public sealed class DatabaseCliCollection;
 
 [Collection("Database CLI output"), Trait("Category", "Database")]
@@ -276,8 +278,12 @@ public class SqlDiagnosticsDatabaseTests
         var db = new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable(TestConnection));
         return SqlSession.OpenAsync(new ConnectionSettings
         {
-            Server = db.DataSource, Database = db.InitialCatalog, Integrated = db.IntegratedSecurity,
-            User = db.UserID, Password = db.Password, TrustServerCertificate = db.TrustServerCertificate,
+            Server = db.DataSource,
+            Database = db.InitialCatalog,
+            Integrated = db.IntegratedSecurity,
+            User = db.UserID,
+            Password = db.Password,
+            TrustServerCertificate = db.TrustServerCertificate,
         }, CancellationToken.None);
     }
 

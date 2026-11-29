@@ -24,7 +24,7 @@ public static class QueryStoreCommands
         return group;
     }
 
-    private static Command CreateStatus()
+    private static DocumentedCommand CreateStatus()
     {
         var cmd = new DocumentedCommand("status", "Query Store configuration and state for the current database, plus captured data range and counts.");
         cmd.Doc(new CommandDoc
@@ -47,7 +47,7 @@ public static class QueryStoreCommands
         return cmd;
     }
 
-    private static Command CreateTop()
+    private static DocumentedCommand CreateTop()
     {
         var metric = new Option<string>("--metric") { Description = "Resource to rank by.", DefaultValueFactory = _ => "duration" }
             .AcceptOnlyFromAmong([.. Metric.All.Keys]);
@@ -106,7 +106,7 @@ public static class QueryStoreCommands
         return cmd;
     }
 
-    private static Command CreateQuery()
+    private static DocumentedCommand CreateQuery()
     {
         var id = new Argument<long>("query-id") { Description = "Query Store query_id (from `querystore top` or `querystore regressed`)." };
         var window = new TimeWindow("7d");
@@ -165,7 +165,7 @@ public static class QueryStoreCommands
         return cmd;
     }
 
-    private static Command CreateRegressed()
+    private static DocumentedCommand CreateRegressed()
     {
         var metric = new Option<string>("--metric") { Description = "Metric to compare (per-execution average).", DefaultValueFactory = _ => "duration" }
             .AcceptOnlyFromAmong("duration", "cpu", "reads", "writes", "physical-reads", "memory");
@@ -229,7 +229,7 @@ public static class QueryStoreCommands
         return cmd;
     }
 
-    private static Command CreatePlan()
+    private static DocumentedCommand CreatePlan()
     {
         var id = new Argument<long>("plan-id") { Description = "Query Store plan_id (from `querystore query <query-id>`)." };
         var output = new PlanOutputOptions();
@@ -264,7 +264,7 @@ public static class QueryStoreCommands
         return cmd;
     }
 
-    private static Command CreateForced()
+    private static DocumentedCommand CreateForced()
     {
         var cmd = new DocumentedCommand("forced", "Plans forced in Query Store, with failure counts and reasons.");
         cmd.Doc(new CommandDoc

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Microsoft.Data.SqlClient;
 using TsqlInspect.Cli;
@@ -19,7 +20,7 @@ public sealed record XeReadResult(string Target, string Source, List<XeEvent> Ev
 public static class XeReader
 {
     public static async Task<bool> IsDatabaseScopedAsync(SqlSession s, CancellationToken ct) =>
-        Convert.ToInt32(await s.ScalarAsync("SELECT CAST(SERVERPROPERTY('EngineEdition') AS int)", null, ct) ?? 0) == 5;
+        Convert.ToInt32(await s.ScalarAsync("SELECT CAST(SERVERPROPERTY('EngineEdition') AS int)", null, ct) ?? 0, CultureInfo.InvariantCulture) == 5;
 
     /// <summary>Rewrites server-scoped XE catalog/DMV names for Azure SQL Database.</summary>
     public static string Scope(string sql, bool databaseScoped) => !databaseScoped ? sql : sql

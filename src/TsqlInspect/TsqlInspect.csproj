@@ -20,7 +20,6 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>tsqlinspect</ToolCommandName>
     <PackageId>TsqlInspect</PackageId>
-    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
   </PropertyGroup>
 
   <ItemGroup>

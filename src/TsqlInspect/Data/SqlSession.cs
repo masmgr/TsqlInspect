@@ -1,4 +1,5 @@
 using System.Data;
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.Data.SqlClient;
 using TsqlInspect.Cli;
 
@@ -60,6 +61,7 @@ public sealed class SqlSession : IAsyncDisposable
     /// </summary>
     public const string InternalTag = "/*tsqlinspect*/ ";
 
+    [SuppressMessage("Security", "CA2100:Review SQL queries for security vulnerabilities", Justification = "Centralized SQL command factory; internal queries use parameterized templates and userSql executes user-supplied SQL by design.")]
     public SqlCommand CreateCommand(string sql, IReadOnlyDictionary<string, object?>? parameters = null, bool userSql = false)
     {
         var cmd = Connection.CreateCommand();

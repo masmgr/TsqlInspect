@@ -46,7 +46,7 @@ public class CliTests
     {
         foreach (var c in HelpBuilder.LeafCommands(Root))
         {
-            foreach (var example in c.GetDoc()!.Examples.Where(e => e.StartsWith("tsqlinspect ")))
+            foreach (var example in c.GetDoc()!.Examples.Where(e => e.StartsWith("tsqlinspect ", StringComparison.Ordinal)))
             {
                 var text = example.Split("   (")[0];
                 var result = Root.Parse(text["tsqlinspect ".Length..]);

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Xml;
 using System.Xml.Linq;
@@ -40,7 +41,7 @@ public class ShowPlanAnalyzerTests
         var text = new string('x', 4500);
         var plan = XDocument.Parse(Sample("missing-index.sqlplan"));
         plan.Descendants().First(e => e.Name.LocalName == "StmtSimple").SetAttributeValue("StatementText", text);
-        var parse = CommandTree.Build().Parse(["plan", "analyze", "--xml", plan.ToString(), "--max-chars", limit.ToString()]);
+        var parse = CommandTree.Build().Parse(["plan", "analyze", "--xml", plan.ToString(), "--max-chars", limit.ToString(CultureInfo.InvariantCulture)]);
         var ctx = new CommandContext(parse, "plan analyze");
         var result = ShowPlanAnalyzer.Analyze(plan.ToString(), PlanOutput.AnalyzeOptionsFor(ctx, false));
         Assert.Equal(limit == 0 ? text : text[..limit] + "…", result["statements"]![0]!["text"]!.GetValue<string>());

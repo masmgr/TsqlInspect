@@ -1,7 +1,8 @@
 using System.CommandLine;
-using TsqlInspect.Cli;
+using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using TsqlInspect.Cli;
 using TsqlInspect.Output;
 
 namespace TsqlInspect.Diagnostics;
@@ -73,9 +74,9 @@ public static class NextActions
         if (startOffset is > 0 || endOffset is >= 0)
         {
             argv.Add("--start-offset");
-            argv.Add((startOffset ?? 0).ToString());
+            argv.Add((startOffset ?? 0).ToString(CultureInfo.InvariantCulture));
             argv.Add("--end-offset");
-            argv.Add((endOffset ?? -1).ToString());
+            argv.Add((endOffset ?? -1).ToString(CultureInfo.InvariantCulture));
         }
         if (noOperators) argv.Add("--no-operators");
         AppendDatabase(argv, database);
@@ -88,7 +89,7 @@ public static class NextActions
 
     public static NextAction QueryStoreQuery(long queryId, string? database = null)
     {
-        var argv = new List<string> { "querystore", "query", queryId.ToString() };
+        var argv = new List<string> { "querystore", "query", queryId.ToString(CultureInfo.InvariantCulture) };
         AppendDatabase(argv, database);
         return Create(
             "inspect-querystore-query",
@@ -99,7 +100,7 @@ public static class NextActions
 
     public static NextAction QueryStorePlan(long planId, string? database = null, bool noOperators = true)
     {
-        var argv = new List<string> { "querystore", "plan", planId.ToString() };
+        var argv = new List<string> { "querystore", "plan", planId.ToString(CultureInfo.InvariantCulture) };
         if (noOperators) argv.Add("--no-operators");
         AppendDatabase(argv, database);
         return Create(

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using TsqlInspect.Data;
 using TsqlInspect.Features.Objects;
@@ -66,7 +67,7 @@ public static class TableScripter
         foreach (var ix in m.Indexes.Where(i => i.IsConstraint))
         {
             var kind = ix.IsPrimaryKey ? "PRIMARY KEY" : "UNIQUE";
-            var clustered = ix.TypeDesc.StartsWith("CLUSTERED") ? "CLUSTERED" : "NONCLUSTERED";
+            var clustered = ix.TypeDesc.StartsWith("CLUSTERED", StringComparison.Ordinal) ? "CLUSTERED" : "NONCLUSTERED";
             var name = isTableType ? "" : $"CONSTRAINT {SqlText.Quote(ix.Name!)} ";
             var with = !isTableType && ix.FillFactor > 0 ? $" WITH (FILLFACTOR = {ix.FillFactor})" : "";
             lines.Add($"    {name}{kind} {clustered} ({KeyList(ix)}){with}");
@@ -82,7 +83,7 @@ public static class TableScripter
         {
             foreach (var ix in m.Indexes.Where(i => !i.IsConstraint))
             {
-                var clustered = ix.TypeDesc.StartsWith("CLUSTERED") ? "CLUSTERED" : "NONCLUSTERED";
+                var clustered = ix.TypeDesc.StartsWith("CLUSTERED", StringComparison.Ordinal) ? "CLUSTERED" : "NONCLUSTERED";
                 lines.Add($"    INDEX {SqlText.Quote(ix.Name!)} {clustered} ({KeyList(ix)})");
             }
         }
@@ -107,7 +108,7 @@ public static class TableScripter
         sb.Append(' ').Append(c.DataType);
         if (c.IsSparse) sb.Append(" SPARSE");
         if (c.IsCharacterType && c.Collation is not null && c.Collation != dbCollation) sb.Append(" COLLATE ").Append(c.Collation);
-        if (c.IsIdentity) sb.Append($" IDENTITY({c.IdentitySeed},{c.IdentityIncrement})");
+        if (c.IsIdentity) sb.Append(CultureInfo.InvariantCulture, $" IDENTITY({c.IdentitySeed},{c.IdentityIncrement})");
         if (c.IsRowGuidCol) sb.Append(" ROWGUIDCOL");
         sb.Append(c.IsNullable ? " NULL" : " NOT NULL");
         if (c.DefaultDefinition is not null)
@@ -166,7 +167,7 @@ public static class TableScripter
         if (fk.OnDelete != "NO_ACTION") sb.Append(" ON DELETE ").Append(fk.OnDelete.Replace('_', ' '));
         if (fk.OnUpdate != "NO_ACTION") sb.Append(" ON UPDATE ").Append(fk.OnUpdate.Replace('_', ' '));
         sb.Append(';');
-        if (fk.IsDisabled) sb.Append($"\nALTER TABLE {parent} NOCHECK CONSTRAINT {SqlText.Quote(fk.Name)};");
+        if (fk.IsDisabled) sb.Append(CultureInfo.InvariantCulture, $"\nALTER TABLE {parent} NOCHECK CONSTRAINT {SqlText.Quote(fk.Name)};");
         return sb.ToString();
     }
 }

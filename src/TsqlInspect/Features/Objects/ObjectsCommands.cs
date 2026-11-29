@@ -23,7 +23,7 @@ public static class ObjectsCommands
     public static Option<string[]> TypeOption() => CliOptions.List("--type",
         $"Object type filter, repeatable or comma separated: {string.Join(", ", ObjectKinds.FriendlyNames)}, or raw sys.objects type codes (U, V, P, FN, IF, TF, TR, SN, SO ...).");
 
-    private static Command CreateList()
+    private static DocumentedCommand CreateList()
     {
         var type = TypeOption();
         var schema = new Option<string?>("--schema") { Description = "Only objects in this schema." };
@@ -104,7 +104,7 @@ public static class ObjectsCommands
         return cmd;
     }
 
-    private static Command CreateDescribe()
+    private static DocumentedCommand CreateDescribe()
     {
         var names = new Argument<string[]>("names")
         {

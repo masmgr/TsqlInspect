@@ -23,7 +23,7 @@ public static class SysCommands
         return group;
     }
 
-    private static Command CreateList()
+    private static DocumentedCommand CreateList()
     {
         var cmd = new DocumentedCommand("list", "List the built-in DMV presets with their parameters.");
         cmd.Doc(new CommandDoc
@@ -63,7 +63,7 @@ public static class SysCommands
         return o;
     }
 
-    private static Command CreateRun()
+    private static DocumentedCommand CreateRun()
     {
         var name = new Argument<string>("preset") { Description = "Preset name (see `tsqlinspect sys list`)." }
             .AcceptOnlyFromAmong([.. Presets.All.Select(p => p.Name)]);
@@ -169,7 +169,7 @@ public static class SysCommands
         return values;
     }
 
-    private static Command CreateViews()
+    private static DocumentedCommand CreateViews()
     {
         var like = new Option<string?>("--name-like") { Description = "Filter view names (plain text = contains; LIKE wildcards allowed), e.g. dm_exec or dm_db_%index%." };
         var cmd = new DocumentedCommand("views", "Discover system views (sys.* and INFORMATION_SCHEMA.*) available on this server.")
@@ -199,7 +199,7 @@ public static class SysCommands
         return cmd;
     }
 
-    private static Command CreateView()
+    private static DocumentedCommand CreateView()
     {
         var name = new Argument<string>("view") { Description = "System view name, e.g. sys.dm_exec_sessions, dm_os_schedulers (sys. is assumed), INFORMATION_SCHEMA.COLUMNS." };
         var columns = CliOptions.List("--columns", "Columns to return (repeatable or comma separated). Default: all.");

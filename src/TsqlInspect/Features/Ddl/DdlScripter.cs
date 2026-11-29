@@ -102,7 +102,7 @@ public static class DdlScripter
             case "PK" or "UQ":
                 var ix = m.Indexes.First(i => i.Name == obj.Name);
                 var kind = ix.IsPrimaryKey ? "PRIMARY KEY" : "UNIQUE";
-                var clustered = ix.TypeDesc.StartsWith("CLUSTERED") ? "CLUSTERED" : "NONCLUSTERED";
+                var clustered = ix.TypeDesc.StartsWith("CLUSTERED", StringComparison.Ordinal) ? "CLUSTERED" : "NONCLUSTERED";
                 var keys = string.Join(", ", ix.KeyColumns.Select(k => $"{SqlText.Quote(k.Name)} {(k.Descending ? "DESC" : "ASC")}"));
                 return new DdlResult($"ALTER TABLE {target} ADD CONSTRAINT {quoted} {kind} {clustered} ({keys});", notes);
             default:

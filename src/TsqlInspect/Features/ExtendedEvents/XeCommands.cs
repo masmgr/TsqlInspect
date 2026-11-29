@@ -24,7 +24,7 @@ public static class XeCommands
         return group;
     }
 
-    private static Command CreateSessions()
+    private static DocumentedCommand CreateSessions()
     {
         var cmd = new DocumentedCommand("sessions", "Extended Events sessions defined on the server (or database on Azure SQL Database): running state, startup state, events and targets with file paths.");
         cmd.Doc(new CommandDoc
@@ -85,7 +85,7 @@ public static class XeCommands
         }
     }
 
-    private static Command CreateRead()
+    private static DocumentedCommand CreateRead()
     {
         var session = new Argument<string>("session") { Description = "Session name (see `tsqlinspect xe sessions`), e.g. system_health." };
         var events = CliOptions.List("--event", "Only these event names (repeatable or comma separated), e.g. error_reported, xml_deadlock_report, sql_batch_completed.");
@@ -161,7 +161,7 @@ public static class XeCommands
         }
     }
 
-    private static Command CreateDeadlocks()
+    private static DocumentedCommand CreateDeadlocks()
     {
         var session = new Option<string>("--session") { Description = "Session that captures xml_deadlock_report.", DefaultValueFactory = _ => SystemHealth };
         var top = new Option<int>("--top") { Description = "Maximum deadlocks (newest first).", DefaultValueFactory = _ => 20 }.Min(0);
@@ -222,7 +222,7 @@ public static class XeCommands
         return cmd;
     }
 
-    private static Command CreateHealth()
+    private static DocumentedCommand CreateHealth()
     {
         var top = new Option<int>("--top") { Description = "Maximum rows per list (errors, component issues, recent events).", DefaultValueFactory = _ => 20 }.Min(0);
         var src = new SourceOptions();
